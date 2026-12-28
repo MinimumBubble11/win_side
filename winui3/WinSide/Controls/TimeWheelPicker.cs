@@ -1,0 +1,312 @@
+﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using WinSide.Services;
+using Windows.Foundation;
+
+namespace WinSide.Controls;
+
+/// <summary>Three-column scroll wheel picker (hours / minutes / seconds) with touch drag, wheel and tap support.</summary>
+public sealed class TimeWheelPicker : Grid
+{
+    private const int RowHeight = 36;
+    private const int ColumnWidth = 80;
+    private const int ColumnGap = 12;
+    private const int VisibleRows = 3;
+
+    private sealed class Column
+    {
+        public required Grid Root;
+        public required Canvas Canvas;
+        public required TextBlock[] Labels;
+        public int Value;
+        public int Modulus;
+        public double Offset;
+        public double AnimTarget;
+        public bool Dragging;
+        public bool Pressed;
+        public double PressStartY;
+        public double PressOffset;
+        public int PressScreenY;
+        public double PressScale = 1.0;
+        public uint PointerId;
+    }
+
+    private readonly Column[] _columns = new Column[3];
+    private readonly DispatcherTimer _animTimer;
+    private bool _locked;
+
+    public event EventHandler? SelectionChanged;
+
+    public TimeWheelPicker()
+    {
+        Width = ColumnWidth * 3 + ColumnGap * 2;
+        Height = RowHeight * VisibleRows;
+        HorizontalAlignment = HorizontalAlignment.Center;
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+
+        int[] mods = [100, 60, 60];
+        for (var i = 0; i < 3; i++)
+        {
+            var col = new Column
+            {
+                Root = new Grid
+                {
+                    Width = ColumnWidth,
+                    Height = RowHeight * VisibleRows,
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    Clip = new RectangleGeometry { Rect = new Rect(0, 0, ColumnWidth, RowHeight * VisibleRows) },
+                },
+                Canvas = new Canvas { Width = ColumnWidth, Height = RowHeight * VisibleRows },
+                Labels = new TextBlock[5],
+                Modulus = mods[i],
+            };
+            var highlight = new Border
+            {
+                Width = ColumnWidth - 4,
+                Height = RowHeight - 4,
+                CornerRadius = new CornerRadius(10),
+                Background = Theme.Brush(Theme.Card),
+                BorderBrush = Theme.Brush(Theme.Border),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+            };
+            for (var o = 0; o < 5; o++)
+            {
+                var tb = new TextBlock
+                {
+                    Width = ColumnWidth,
+                    TextAlignment = TextAlignment.Center,
+                    FontFamily = new FontFamily("Microsoft YaHei UI"),
+                    IsHitTestVisible = false,
+                };
+                col.Labels[o] = tb;
+                col.Canvas.Children.Add(tb);
+            }
+            col.Root.Children.Add(highlight);
+            col.Root.Children.Add(col.Canvas);
+            SetColumn(col.Root, i * 2);
+            Children.Add(col.Root);
+            _columns[i] = col;
+
+            var index = i;
+            col.Root.PointerPressed += (s, e) => OnPressed(index, e);
+            col.Root.PointerMoved += (s, e) => OnMoved(index, e);
+            col.Root.PointerReleased += (s, e) => OnReleased(index, e);
+            col.Root.PointerCanceled += (s, e) => OnCanceled(index, e);
+            col.Root.PointerCaptureLost += (s, e) => OnCanceled(index, e);
+            col.Root.PointerWheelChanged += (s, e) => OnWheel(index, e);
+        }
+
+        _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        _animTimer.Tick += (_, _) => Animate();
+        RefreshAll();
+    }
+
+    public bool IsLocked
+    {
+        get => _locked;
+        set
+        {
+            if (_locked == value) return;
+            _locked = value;
+            RefreshAll();
+        }
+    }
+
+    public int Hours { get => _columns[0].Value; set { _columns[0].Value = Wrap(value, 100); RefreshColumn(0); } }
+    public int Minutes { get => _columns[1].Value; set { _columns[1].Value = Wrap(value, 60); RefreshColumn(1); } }
+    public int Seconds { get => _columns[2].Value; set { _columns[2].Value = Wrap(value, 60); RefreshColumn(2); } }
+
+    public TimeSpan Selection => new(Hours, Minutes, Seconds);
+
+    public void SetDisplay(int h, int m, int s, bool locked)
+    {
+        var lockChanged = _locked != locked;
+        _locked = locked;
+        var changed = Hours != Wrap(h, 100) || Minutes != Wrap(m, 60) || Seconds != Wrap(s, 60);
+        _columns[0].Value = Wrap(h, 100);
+        _columns[1].Value = Wrap(m, 60);
+        _columns[2].Value = Wrap(s, 60);
+        if (changed || lockChanged) RefreshAll();
+    }
+
+    public void SetSelection(int h, int m, int s)
+    {
+        _columns[0].Value = Wrap(h, 100);
+        _columns[1].Value = Wrap(m, 60);
+        _columns[2].Value = Wrap(s, 60);
+        RefreshAll();
+    }
+
+    private static int Wrap(int v, int mod) => ((v % mod) + mod) % mod;
+
+    private void OnPressed(int index, PointerRoutedEventArgs e)
+    {
+        if (_locked) return;
+        var col = _columns[index];
+        var pt = e.GetCurrentPoint(col.Root);
+        col.Pressed = true;
+        col.Dragging = false;
+        col.PointerId = e.Pointer.PointerId;
+        col.PressStartY = pt.Position.Y;
+        col.PressOffset = col.Offset;
+        col.AnimTarget = 0;
+        Interop.Native.GetCursorPos(out var cursor);
+        col.PressScreenY = cursor.Y;
+        col.PressScale = Math.Max(1.0, XamlRoot?.RasterizationScale ?? 1.0);
+        col.Root.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnMoved(int index, PointerRoutedEventArgs e)
+    {
+        var col = _columns[index];
+        if (_locked || !col.Pressed || e.Pointer.PointerId != col.PointerId) return;
+        Interop.Native.GetCursorPos(out var cursor);
+        var dy = (cursor.Y - col.PressScreenY) / col.PressScale;
+        if (!col.Dragging && Math.Abs(dy) > 4) col.Dragging = true;
+        if (col.Dragging)
+        {
+            var limit = RowHeight * 1.1;
+            col.Offset = Math.Clamp(col.PressOffset + dy, -limit, limit);
+            RefreshColumn(index);
+        }
+        e.Handled = true;
+    }
+
+    private void OnReleased(int index, PointerRoutedEventArgs e)
+    {
+        var col = _columns[index];
+        if (!col.Pressed) return;
+        var wasDragging = col.Dragging;
+        var offset = col.Offset;
+        var pressY = col.PressStartY;
+        col.Pressed = false;
+        col.Dragging = false;
+        col.Root.ReleasePointerCapture(e.Pointer);
+        if (_locked) return;
+        int steps;
+        if (wasDragging)
+        {
+            steps = (int)Math.Round(-offset / RowHeight);
+            col.Offset = 0;
+        }
+        else
+        {
+            var baseY = RowHeight * VisibleRows / 2.0 - RowHeight * 1.5;
+            var row = (int)Math.Floor((pressY - baseY) / RowHeight);
+            steps = Math.Clamp(row - 1, -1, 1);
+        }
+        if (steps != 0) Step(index, steps);
+        else
+        {
+            col.Offset = 0;
+            RefreshColumn(index);
+        }
+        e.Handled = true;
+    }
+
+    private void OnCanceled(int index, PointerRoutedEventArgs e)
+    {
+        var col = _columns[index];
+        col.Pressed = false;
+        col.Dragging = false;
+        col.Offset = 0;
+        RefreshColumn(index);
+    }
+
+    private void OnWheel(int index, PointerRoutedEventArgs e)
+    {
+        if (_locked) return;
+        var delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta / 120;
+        if (delta != 0) Step(index, delta);
+        e.Handled = true;
+    }
+
+    private void Step(int index, int delta)
+    {
+        if (_locked || delta == 0) return;
+        var col = _columns[index];
+        col.Value = Wrap(col.Value + delta, col.Modulus);
+        col.AnimTarget = RowHeight * delta;
+        col.Offset = col.AnimTarget;
+        if (!_animTimer.IsEnabled) _animTimer.Start();
+        RefreshAll();
+        if (_locked) return;
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void Animate()
+    {
+        var alive = false;
+        for (var i = 0; i < 3; i++)
+        {
+            var col = _columns[i];
+            if (col.Dragging || !col.Pressed && Math.Abs(col.Offset) < 0.01)
+            {
+                continue;
+            }
+            col.AnimTarget = 0;
+            col.Offset *= 0.55;
+            if (Math.Abs(col.Offset) < 0.6) col.Offset = 0;
+            else alive = true;
+            RefreshColumn(i);
+        }
+        if (!alive) _animTimer.Stop();
+    }
+
+    private void RefreshAll()
+    {
+        for (var i = 0; i < 3; i++) RefreshColumn(i);
+    }
+
+    private void RefreshColumn(int index)
+    {
+        var col = _columns[index];
+        var centerY = RowHeight * VisibleRows / 2.0;
+        for (var i = 0; i < 5; i++)
+        {
+            var o = i - 2;
+            var tb = col.Labels[i];
+            var value = Wrap(col.Value + o, col.Modulus);
+            tb.Text = value.ToString("00");
+            double fontSize;
+            Windows.UI.Color color;
+            Windows.UI.Text.FontWeight weight;
+            if (o == 0)
+            {
+                fontSize = 30;
+                color = _locked ? Theme.Accent : Theme.Text;
+                weight = Microsoft.UI.Text.FontWeights.SemiBold;
+            }
+            else if (Math.Abs(o) == 1)
+            {
+                fontSize = 20;
+                color = Theme.Dim;
+                weight = Microsoft.UI.Text.FontWeights.Normal;
+            }
+            else
+            {
+                fontSize = 15;
+                color = Windows.UI.Color.FromArgb(255, 64, 80, 102);
+                weight = Microsoft.UI.Text.FontWeights.Normal;
+            }
+            tb.FontSize = fontSize;
+            tb.Foreground = Theme.Brush(color);
+            tb.FontWeight = weight;
+            var top = centerY + o * RowHeight + col.Offset - fontSize * 0.72;
+            Canvas.SetTop(tb, top);
+            Canvas.SetLeft(tb, 0);
+        }
+    }
+}
+

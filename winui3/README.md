@@ -1,0 +1,37 @@
+# WinSide（WinUI 3 试验版）
+
+Rust 版之外的 WinUI 3 原型，用来验证原生触控控件、Win2D 批注和 Fluent 深色界面。
+
+## 技术栈
+
+- .NET 8 + Windows App SDK 1.6（WinUI 3，非打包自包含）
+- Win2D 1.3.2（批注墨迹）
+- 少量 Win32 P/Invoke：`SetWindowRgn` 圆角、`SHAppBarMessage` 工作区占位、`BitBlt` 冻结截屏、小耳朵窗口
+
+## 已实现
+
+- **侧边栏**：按参考比例（宽约 21.3% 屏宽，默认 328 dp；高约 45.2% 屏高；贴边垂直居中，内侧圆角），左侧/右侧展开，支持占用工作区（AppBar）与悬浮覆盖两种模式；工具页（快捷工具、授课工具、系统状态）与设置页。
+- **两侧小耳朵**：Win32 原生悬浮窗口，点击展开、上下拖动调整位置，不抢焦点。
+- **独立计时器**：时/分/秒三列滚动选择器（点击上下行、滚轮、触控拖动 + 惯性吸附），下方居中圆形播放/暂停键；`00:00` 正计时，其它时间倒计时；结束时响铃并显示“时间到！”；可拖动窗口。
+- **随时批注**：启动时先收起侧栏并隐藏耳朵，冻结截屏后进入全屏 Win2D 批注窗口；侧边垂直居中工具栏（图标 + 文字：笔 / 橡皮 / 撤销 / 保存 / 退出）；再次点击“笔”弹出色盘（5 色 + 3 档粗细）；橡皮拖动擦除、再次点击“橡皮”弹出“滑动清屏”；保存 PNG 到“图片\WinSide\批注_日期_时间.png”；Esc 或退出返回并恢复侧栏展开。
+
+## 构建
+
+需要 .NET 8 SDK（`dotnet --version` 可用）。本机若没有全局 SDK，可用 `dotnet-install.ps1` 安装到用户目录。
+
+```powershell
+cd winui3
+dotnet build WinSide\WinSide.csproj -c Debug
+.\WinSide\bin\x64\Debug\net8.0-windows10.0.19041.0\win-x64\WinSide.exe
+```
+
+说明：
+
+- `WinSide.csproj` 设置了 `EnableMsixTooling=true` + `WindowsAppSDKSelfContained=true` + `WindowsPackageType=None`，确保只装 .NET SDK（没有 Visual Studio UWP 工作负载）时也能生成 `resources.pri` 并自包含运行。
+- `winui3/NuGet.Config` 显式指向 nuget.org（本机全局 NuGet 源为空）。
+
+## 尚未完成（后续）
+
+- 托盘图标与单实例唤醒
+- 实时透明批注（当前为冻结截图批注）
+- 音量/亮度控制、打包发布与签名流程

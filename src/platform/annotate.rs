@@ -197,6 +197,13 @@ impl AnnotateController {
     pub fn stop(&self) {
         stop_annotation();
     }
+
+    pub fn is_active(&self) -> bool {
+        STATE
+            .get()
+            .and_then(|state| state.lock().ok().map(|s| s.active))
+            .unwrap_or(false)
+    }
 }
 
 pub fn create() -> Result<AnnotateController> {

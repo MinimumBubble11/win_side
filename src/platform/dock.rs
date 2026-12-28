@@ -1,7 +1,10 @@
 use anyhow::{Result, anyhow};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HGDIOBJ, HRGN, InvalidateRect,
+    RGN_OR, SetWindowRgn,
+};
 use windows::Win32::UI::Shell::{
     ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage,
 };
@@ -14,6 +17,11 @@ use crate::config::{DockEdge, DockMode};
 use crate::platform::handles;
 use crate::platform::layout::{self, MonitorLayout, RectPx};
 
+/// Expanded sidebar panel height as a fraction of the full monitor height.
+/// Matches the reference layout: a mid-height floating panel, not full height.
+const SIDEBAR_HEIGHT_RATIO: f32 = 0.452;
+const SIDEBAR_RADIUS_DP: f32 = 16.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DockRequest {
     pub expanded: bool,
@@ -24,6 +32,8 @@ pub struct DockRequest {
     pub handle_height_dp: f32,
     pub left_handle_y: f32,
     pub right_handle_y: f32,
+    /// Hide the floating ears too (used while the annotation overlay is active).
+    pub hide_ears: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -158,7 +168,7 @@ impl DockManager {
             if request.expanded {
                 let expanded_w = clean.dp_to_px(request.expanded_width_dp).max(120);
                 let width = expanded_w.min(clean.work.width().max(1));
-                let rect = match request.expanded_edge {
+                let appbar_rect = match request.expanded_edge {
                     DockEdge::Left => RectPx {
                         left: clean.work.left,
                         top: clean.work.top,
@@ -172,10 +182,31 @@ impl DockManager {
                         bottom: clean.work.bottom,
                     },
                 };
+
+                let monitor_h = clean.monitor.height().max(1);
+                let panel_h = ((monitor_h as f32 * SIDEBAR_HEIGHT_RATIO).round() as i32)
+                    .clamp(160, clean.work.height().max(160));
+                let max_top = (clean.work.bottom - panel_h).max(clean.work.top);
+                let panel_top =
+                    (clean.monitor.top + (monitor_h - panel_h) / 2).clamp(clean.work.top, max_top);
+                let rect = match request.expanded_edge {
+                    DockEdge::Left => RectPx {
+                        left: clean.work.left,
+                        top: panel_top,
+                        right: clean.work.left + width,
+                        bottom: panel_top + panel_h,
+                    },
+                    DockEdge::Right => RectPx {
+                        left: clean.work.right - width,
+                        top: panel_top,
+                        right: clean.work.right,
+                        bottom: panel_top + panel_h,
+                    },
+                };
                 last_main_rect = Some(rect);
                 active_mode = Some(match request.mode {
                     DockMode::Appbar => {
-                        match register_appbar(self.main, request.expanded_edge, rect) {
+                        match register_appbar(self.main, request.expanded_edge, appbar_rect) {
                             Ok(()) => {
                                 self.main_registered = true;
                                 DockMode::Appbar
@@ -189,10 +220,22 @@ impl DockManager {
                     }
                     DockMode::Overlay => DockMode::Overlay,
                 });
+                apply_main_shape(
+                    self.main,
+                    request.expanded_edge,
+                    rect,
+                    clean.dp_to_px(SIDEBAR_RADIUS_DP),
+                );
                 position_window(self.main, rect, active_mode == Some(DockMode::Overlay))?;
+                info!(
+                    panel = ?rect,
+                    appbar = ?appbar_rect,
+                    "sidebar panel layout"
+                );
             } else {
                 last_main_rect = None;
                 active_mode = None;
+                clear_main_shape(self.main);
             }
             clean.work
         } else {
@@ -211,10 +254,14 @@ impl DockManager {
         let span_height = clean_work.height().max(1);
         handles::set_work_span(span_top, span_height);
 
-        let (left_visible, right_visible) = match (request.expanded, request.expanded_edge) {
-            (false, _) => (true, true),
-            (true, DockEdge::Left) => (false, true),
-            (true, DockEdge::Right) => (true, false),
+        let (left_visible, right_visible) = if request.hide_ears {
+            (false, false)
+        } else {
+            match (request.expanded, request.expanded_edge) {
+                (false, _) => (true, true),
+                (true, DockEdge::Left) => (false, true),
+                (true, DockEdge::Right) => (true, false),
+            }
         };
 
         self.place_ear(
@@ -319,6 +366,45 @@ impl DockManager {
 impl Drop for DockManager {
     fn drop(&mut self) {
         self.remove_main_appbar();
+    }
+}
+
+/// Clips the sidebar panel into a rounded panel: the side touching the screen
+/// edge stays square, while the inner side is rounded.
+fn apply_main_shape(hwnd: HWND, edge: DockEdge, rect: RectPx, radius: i32) {
+    let width = rect.width();
+    let height = rect.height();
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let radius = radius.clamp(0, width.min(height) / 2);
+    if radius <= 0 {
+        clear_main_shape(hwnd);
+        return;
+    }
+    unsafe {
+        let rgn: HRGN = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+        if rgn.0.is_null() {
+            return;
+        }
+        let edge_rgn = match edge {
+            DockEdge::Left => CreateRectRgn(0, 0, radius + 1, height + 1),
+            DockEdge::Right => CreateRectRgn(width - radius, 0, width + 1, height + 1),
+        };
+        if !edge_rgn.0.is_null() {
+            CombineRgn(Some(rgn), Some(rgn), Some(edge_rgn), RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(edge_rgn.0));
+        }
+        // SetWindowRgn takes ownership of the region on success; delete it only on failure.
+        if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(rgn.0));
+        }
+    }
+}
+
+fn clear_main_shape(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowRgn(hwnd, None, true);
     }
 }
 

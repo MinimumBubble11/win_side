@@ -1,0 +1,250 @@
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.Graphics;
+using WinSide.Controls;
+using WinSide.Interop;
+using WinSide.Services;
+
+namespace WinSide;
+
+internal enum TimerPhase
+{
+    Picker,
+    Running,
+    Paused,
+    Finished,
+}
+
+public sealed partial class TimerWindow : Window
+{
+    private const double WidthDip = 340;
+    private const double HeightDip = 256;
+
+    private readonly TimeWheelPicker _picker = new();
+    private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private IntPtr _hwnd;
+    private AppWindow? _appWindow;
+    private TimerPhase _phase = TimerPhase.Picker;
+    private bool _countdown;
+    private TimeSpan _countdownTotal;
+    private TimeSpan _accumulated;
+    private TimeSpan _selection;
+    private DateTime? _startedAt;
+    private bool _positioned;
+    private bool _dragging;
+    private Native.POINT _dragCursor;
+    private int _dragLeft;
+    private int _dragTop;
+
+    public TimerWindow()
+    {
+        InitializeComponent();
+        Title = "WinSide 计时器";
+        PickerHost.Content = _picker;
+        _picker.SelectionChanged += (_, _) => UpdateUi();
+        _tick.Tick += (_, _) => OnTick();
+        ConfigureWindow();
+        UpdateUi();
+    }
+
+    private void ConfigureWindow()
+    {
+        _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var id = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_hwnd);
+        _appWindow = AppWindow.GetFromWindowId(id);
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.SetBorderAndTitleBar(false, false);
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+            presenter.IsAlwaysOnTop = true;
+        }
+        var monitor = MonitorHelper.Primary();
+        var w = (int)Math.Round(WidthDip * monitor.Scale);
+        var h = (int)Math.Round(HeightDip * monitor.Scale);
+        _appWindow!.Resize(new SizeInt32(w, h));
+        WindowHelper.ApplyPanelRegion(_hwnd, w, h, (int)Math.Round(14 * monitor.Scale), true, true);
+
+        // Drag by header blank area.
+        DragArea.PointerPressed += (_, e) =>
+        {
+            _dragging = true;
+            DragArea.CapturePointer(e.Pointer);
+            Native.GetCursorPos(out _dragCursor);
+            Native.GetWindowRect(_hwnd, out var rc);
+            _dragLeft = rc.Left;
+            _dragTop = rc.Top;
+            e.Handled = true;
+        };
+        DragArea.PointerMoved += (_, e) =>
+        {
+            if (!_dragging) return;
+            Native.GetCursorPos(out var cur);
+            var x = _dragLeft + cur.X - _dragCursor.X;
+            var y = _dragTop + cur.Y - _dragCursor.Y;
+            _appWindow?.Move(new PointInt32(x, y));
+        };
+        DragArea.PointerReleased += (_, e) =>
+        {
+            _dragging = false;
+            DragArea.ReleasePointerCapture(e.Pointer);
+        };
+        DragArea.PointerCaptureLost += (_, _) => _dragging = false;
+    }
+
+    public void Toggle()
+    {
+        if (Native.IsWindowVisible(_hwnd)) Hide();
+        else Show();
+    }
+
+    public void Show()
+    {
+        if (!_positioned)
+        {
+            _positioned = true;
+            var monitor = MonitorHelper.Primary();
+            var w = (int)Math.Round(WidthDip * monitor.Scale);
+            var h = (int)Math.Round(HeightDip * monitor.Scale);
+            var x = monitor.Work.Left + (monitor.Work.Width - w) / 2;
+            var y = monitor.Work.Top + (monitor.Work.Height - h) / 2 - monitor.Work.Height / 12;
+            Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+        }
+        Native.ShowWindow(_hwnd, Native.SW_SHOWNOACTIVATE);
+        if (!_tick.IsEnabled) _tick.Start();
+    }
+
+    public void Hide()
+    {
+        _tick.Stop();
+        Native.ShowWindow(_hwnd, Native.SW_HIDE);
+    }
+
+    private TimeSpan Elapsed => _accumulated + (_startedAt is { } s ? DateTime.UtcNow - s : TimeSpan.Zero);
+
+    private TimeSpan Remaining => _countdownTotal > Elapsed ? _countdownTotal - Elapsed : TimeSpan.Zero;
+
+    private void OnPlayClick(object sender, RoutedEventArgs e)
+    {
+        switch (_phase)
+        {
+            case TimerPhase.Picker:
+                _selection = _picker.Selection;
+                _accumulated = TimeSpan.Zero;
+                _startedAt = DateTime.UtcNow;
+                if (_selection == TimeSpan.Zero)
+                {
+                    _countdown = false;
+                    _countdownTotal = TimeSpan.Zero;
+                }
+                else
+                {
+                    _countdown = true;
+                    _countdownTotal = _selection;
+                }
+                _phase = TimerPhase.Running;
+                break;
+            case TimerPhase.Running:
+                _accumulated = Elapsed;
+                _startedAt = null;
+                _phase = TimerPhase.Paused;
+                break;
+            case TimerPhase.Paused:
+                _startedAt = DateTime.UtcNow;
+                _phase = TimerPhase.Running;
+                break;
+            case TimerPhase.Finished:
+                _accumulated = TimeSpan.Zero;
+                _startedAt = DateTime.UtcNow;
+                _phase = TimerPhase.Running;
+                break;
+        }
+        UpdateUi();
+    }
+
+    private void OnResetClick(object sender, RoutedEventArgs e)
+    {
+        if (_phase == TimerPhase.Picker)
+        {
+            _picker.SetSelection(0, 0, 0);
+            UpdateUi();
+            return;
+        }
+        CancelToPicker();
+        UpdateUi();
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e)
+    {
+        CancelToPicker();
+        UpdateUi();
+        Hide();
+    }
+
+    private void CancelToPicker()
+    {
+        _phase = TimerPhase.Picker;
+        _accumulated = TimeSpan.Zero;
+        _startedAt = null;
+        _picker.SetSelection(_selection.Hours, _selection.Minutes, _selection.Seconds);
+    }
+
+    private void OnTick()
+    {
+        if (_phase != TimerPhase.Running) return;
+        if (_countdown && Elapsed >= _countdownTotal)
+        {
+            _phase = TimerPhase.Finished;
+            _accumulated = _countdownTotal;
+            _startedAt = null;
+            Native.MessageBeep(Native.MB_ICONASTERISK);
+        }
+        UpdateUi();
+    }
+
+    private void UpdateUi()
+    {
+        switch (_phase)
+        {
+            case TimerPhase.Picker:
+            {
+                _picker.IsLocked = false;
+                var zero = _picker.Selection == TimeSpan.Zero;
+                ModeLabel.Text = zero ? "正计时" : "倒计时";
+                ModeLabel.Foreground = Theme.Brush(Theme.Muted);
+                break;
+            }
+            case TimerPhase.Finished:
+            {
+                ModeLabel.Text = "时间到！";
+                ModeLabel.Foreground = Theme.Brush(Theme.Danger);
+                _picker.SetDisplay(0, 0, 0, true);
+                break;
+            }
+            default:
+            {
+                ModeLabel.Text = _countdown ? "倒计时" : "正计时";
+                ModeLabel.Foreground = Theme.Brush(Theme.Muted);
+                int totalSeconds;
+                if (_countdown)
+                {
+                    totalSeconds = (int)Math.Ceiling(Remaining.TotalSeconds);
+                }
+                else
+                {
+                    totalSeconds = (int)Math.Floor(Elapsed.TotalSeconds);
+                }
+                totalSeconds = Math.Clamp(totalSeconds, 0, 99 * 3600 + 59 * 60 + 59);
+                var h = totalSeconds / 3600;
+                var m = totalSeconds / 60 % 60;
+                var s = totalSeconds % 60;
+                _picker.SetDisplay(h, m, s, true);
+                break;
+            }
+        }
+        PlayIcon.Glyph = _phase == TimerPhase.Running ? "\uE769" : "\uE768";
+    }
+}

@@ -1,0 +1,451 @@
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using WinSide.Interop;
+using WinSide.Services;
+using Windows.UI;
+
+namespace WinSide;
+
+public sealed partial class SidebarWindow : Window
+{
+    private readonly ConfigStore _store;
+    private readonly SystemMonitor _monitor = new();
+    private readonly AppBarInterop _appbar;
+    private readonly DispatcherTimer _metricsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+
+    private IntPtr _hwnd;
+    private AppWindow? _appWindow;
+    private bool _expanded;
+    private bool _showSettings;
+
+    private ProgressBar? _cpuBar, _memBar, _diskBar;
+    private TextBlock? _cpuText, _memText, _diskText;
+    private TextBlock? _widthLabel;
+    private Button? _edgeLeftButton, _edgeRightButton, _modeAppBarButton, _modeOverlayButton;
+
+    public bool IsExpanded => _expanded;
+    public bool IsLeft => _store.Config.IsLeft;
+
+    public SidebarWindow(ConfigStore store)
+    {
+        _store = store;
+        InitializeComponent();
+        Title = "WinSide";
+        ConfigureWindow();
+        _appbar = new AppBarInterop(_hwnd);
+        foreach (var tab in new[] { ToolsTab, SettingsTab })
+        {
+            tab.HorizontalAlignment = HorizontalAlignment.Stretch;
+            tab.HorizontalContentAlignment = HorizontalAlignment.Center;
+        }
+        ShowPage();
+        UpdateTabVisuals();
+        _metricsTimer.Tick += (_, _) => UpdateMetrics();
+        _metricsTimer.Start();
+        UpdateMetrics();
+    }
+
+    private void ConfigureWindow()
+    {
+        _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var id = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_hwnd);
+        _appWindow = AppWindow.GetFromWindowId(id);
+        if (_appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.SetBorderAndTitleBar(false, false);
+            presenter.IsResizable = false;
+            presenter.IsMaximizable = false;
+            presenter.IsMinimizable = false;
+        }
+    }
+
+    public void ShowExpanded(bool left)
+    {
+        _store.Config.Edge = left ? "left" : "right";
+        _store.Config.StartCollapsed = false;
+        _store.Save();
+        _expanded = true;
+        ApplyLayout(show: true);
+        Native.ShowWindow(_hwnd, Native.SW_SHOW);
+        Native.SetForegroundWindow(_hwnd);
+        App.Current.UpdateShell();
+    }
+
+    public void Collapse()
+    {
+        _expanded = false;
+        _store.Config.StartCollapsed = true;
+        _store.Save();
+        _appbar.Remove();
+        Native.ShowWindow(_hwnd, Native.SW_HIDE);
+        App.Current.UpdateShell();
+    }
+
+    public void ApplyLayout(bool show)
+    {
+        var monitor = MonitorHelper.Primary();
+        var scale = monitor.Scale;
+        var isLeft = _store.Config.IsLeft;
+        var width = Math.Max(120, (int)Math.Round(_store.Config.WidthDip * scale));
+        var monitorRect = monitor.Monitor;
+        var height = Math.Max(160, (int)Math.Round(monitorRect.Height * 0.452));
+        var maxTop = Math.Max(monitorRect.Top, monitorRect.Bottom - height);
+        var top = Math.Clamp(monitorRect.Top + (monitorRect.Height - height) / 2, monitorRect.Top, maxTop);
+        var x = isLeft ? monitorRect.Left : monitorRect.Right - width;
+
+        if (_expanded && _store.Config.IsAppBar)
+        {
+            _appbar.Remove();
+            var clean = MonitorHelper.Primary();
+            var bar = new Native.RECT
+            {
+                Left = isLeft ? clean.Work.Left : clean.Work.Right - width,
+                Top = clean.Work.Top,
+                Right = isLeft ? clean.Work.Left + width : clean.Work.Right,
+                Bottom = clean.Work.Bottom,
+            };
+            _appbar.Register(isLeft ? 0 : 2, bar);
+        }
+        else
+        {
+            _appbar.Remove();
+        }
+
+        var overlay = !_store.Config.IsAppBar;
+        WindowHelper.Position(_hwnd, x, top, width, height, topmost: overlay, show: show && _expanded);
+        WindowHelper.ApplyPanelRegion(_hwnd, width, height, (int)Math.Round(16 * scale), !isLeft, isLeft);
+        CollapseIcon.Glyph = isLeft ? "\uE76B" : "\uE76C";
+    }
+
+    private void OnCollapseClick(object sender, RoutedEventArgs e) => Collapse();
+
+    private void OnToolsTabClick(object sender, RoutedEventArgs e)
+    {
+        _showSettings = false;
+        UpdateTabVisuals();
+        ShowPage();
+    }
+
+    private void OnSettingsTabClick(object sender, RoutedEventArgs e)
+    {
+        _showSettings = true;
+        UpdateTabVisuals();
+        ShowPage();
+    }
+
+    private void UpdateTabVisuals()
+    {
+        void Style(Button b, bool selected)
+        {
+            b.Background = new SolidColorBrush(selected ? Theme.Accent : Theme.Card);
+            b.BorderBrush = new SolidColorBrush(selected ? Theme.Accent : Theme.Border);
+            if (b.Content is TextBlock tb)
+            {
+                tb.Foreground = new SolidColorBrush(selected ? Theme.Bg : Theme.Text);
+            }
+        }
+        Style(ToolsTab, !_showSettings);
+        Style(SettingsTab, _showSettings);
+    }
+
+    private void ShowPage()
+    {
+        if (_showSettings) BuildSettingsPage();
+        else BuildToolsPage();
+    }
+
+    // ---------- Page builders ----------
+
+    private static (Border Card, StackPanel Body) MakeCard(string title)
+    {
+        var body = new StackPanel { Spacing = 6 };
+        body.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 15,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = Theme.Brush(Theme.Muted),
+        });
+        var card = new Border
+        {
+            Background = Theme.Brush(Theme.Card),
+            BorderBrush = Theme.Brush(Theme.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(12),
+            Child = body,
+        };
+        return (card, body);
+    }
+
+    private static Button MakeTile(string glyph, string label, RoutedEventHandler click)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 19, Foreground = Theme.Brush(Theme.Accent) });
+        content.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 15,
+            Foreground = Theme.Brush(Theme.Text),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var button = new Button
+        {
+            Height = 56,
+            Padding = new Thickness(12, 0, 12, 0),
+            CornerRadius = new CornerRadius(14),
+            Background = Theme.Brush(Theme.Card),
+            BorderBrush = Theme.Brush(Theme.Border),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Content = content,
+        };
+        button.Click += click;
+        return button;
+    }
+
+    private static void AddDescription(StackPanel body, string text)
+    {
+        body.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Theme.Brush(Theme.Muted),
+        });
+    }
+
+    private void BuildToolsPage()
+    {
+        PageHost.Children.Clear();
+
+        var (quickCard, quickBody) = MakeCard("快捷工具");
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var r = 0; r < 3; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        (string Glyph, string Label, string Target)[] actions =
+        [
+            ("\uE7C4", "任务管理器", "taskmgr.exe"),
+            ("\uE70B", "记事本", "notepad.exe"),
+            ("\uE8EF", "计算器", "calc.exe"),
+            ("\uE790", "画图", "mspaint.exe"),
+            ("\uE8B7", "资源管理器", "explorer.exe"),
+            ("\uE713", "系统设置", "ms-settings:"),
+        ];
+        for (var i = 0; i < actions.Length; i++)
+        {
+            var a = actions[i];
+            var tile = MakeTile(a.Glyph, a.Label, (_, _) => QuickActions.Launch(a.Target));
+            Grid.SetRow(tile, i / 2);
+            Grid.SetColumn(tile, i % 2);
+            grid.Children.Add(tile);
+        }
+        quickBody.Children.Add(grid);
+        PageHost.Children.Add(quickCard);
+
+        var (teachCard, teachBody) = MakeCard("授课工具");
+        var teachGrid = new Grid { ColumnSpacing = 8 };
+        teachGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        teachGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var timerTile = MakeTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer());
+        var annotateTile = MakeTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync());
+        Grid.SetColumn(timerTile, 0);
+        Grid.SetColumn(annotateTile, 1);
+        teachGrid.Children.Add(timerTile);
+        teachGrid.Children.Add(annotateTile);
+        teachBody.Children.Add(teachGrid);
+        AddDescription(teachBody, "计时器为独立悬浮窗口；随时批注会先收起侧栏再进入全屏批注。");
+        PageHost.Children.Add(teachCard);
+
+        var (sysCard, sysBody) = MakeCard("系统状态");
+        (_cpuText, _cpuBar) = AddMetric(sysBody, "CPU", Theme.Accent);
+        (_memText, _memBar) = AddMetric(sysBody, "内存", Windows.UI.Color.FromArgb(255, 52, 211, 153));
+        (_diskText, _diskBar) = AddMetric(sysBody, "C 盘", Windows.UI.Color.FromArgb(255, 250, 204, 21));
+        PageHost.Children.Add(sysCard);
+        UpdateMetrics();
+    }
+
+    private static (TextBlock Value, ProgressBar Bar) AddMetric(StackPanel body, string label, Color color)
+    {
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var name = new TextBlock { Text = label, FontSize = 14, Foreground = Theme.Brush(Theme.Text) };
+        var value = new TextBlock { Text = "--", FontSize = 13, Foreground = Theme.Brush(Theme.Muted), HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(value, 1);
+        row.Children.Add(name);
+        row.Children.Add(value);
+        body.Children.Add(row);
+        var bar = new ProgressBar { Height = 10, Minimum = 0, Maximum = 100, Foreground = Theme.Brush(color), Background = Theme.Brush(Theme.Card), CornerRadius = new CornerRadius(5) };
+        body.Children.Add(bar);
+        return (value, bar);
+    }
+
+    private void BuildSettingsPage()
+    {
+        PageHost.Children.Clear();
+
+        var (edgeCard, edgeBody) = MakeCard("展开位置");
+        var edgeGrid = new Grid { ColumnSpacing = 8 };
+        edgeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        edgeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _edgeRightButton = MakeSegment("右侧");
+        _edgeLeftButton = MakeSegment("左侧");
+        _edgeRightButton.Click += (_, _) => SetEdge(false);
+        _edgeLeftButton.Click += (_, _) => SetEdge(true);
+        Grid.SetColumn(_edgeRightButton, 0);
+        Grid.SetColumn(_edgeLeftButton, 1);
+        edgeGrid.Children.Add(_edgeRightButton);
+        edgeGrid.Children.Add(_edgeLeftButton);
+        edgeBody.Children.Add(edgeGrid);
+        AddDescription(edgeBody, "左右两侧常驻小三角；这里决定侧栏从哪一侧展开。收起时小三角悬浮在屏幕边缘，不占用工作区。");
+        PageHost.Children.Add(edgeCard);
+
+        var (modeCard, modeBody) = MakeCard("停靠方式");
+        var modeGrid = new Grid { ColumnSpacing = 8 };
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        modeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _modeAppBarButton = MakeSegment("占用工作区");
+        _modeOverlayButton = MakeSegment("悬浮覆盖");
+        _modeAppBarButton.Click += (_, _) => SetDockMode(true);
+        _modeOverlayButton.Click += (_, _) => SetDockMode(false);
+        Grid.SetColumn(_modeAppBarButton, 0);
+        Grid.SetColumn(_modeOverlayButton, 1);
+        modeGrid.Children.Add(_modeAppBarButton);
+        modeGrid.Children.Add(_modeOverlayButton);
+        modeBody.Children.Add(modeGrid);
+        AddDescription(modeBody, "占用工作区：最大化窗口会自动避让侧栏。悬浮覆盖：侧栏覆盖在窗口之上。");
+        PageHost.Children.Add(modeCard);
+
+        var (widthCard, widthBody) = MakeCard("展开宽度");
+        var widthGrid = new Grid { ColumnSpacing = 10 };
+        widthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        widthGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var slider = new Slider
+        {
+            Minimum = 288,
+            Maximum = 520,
+            StepFrequency = 8,
+            Value = _store.Config.WidthDip,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _widthLabel = new TextBlock { Text = $"{_store.Config.WidthDip:0} dp", FontSize = 15, Foreground = Theme.Brush(Theme.Text), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_widthLabel, 1);
+        slider.ValueChanged += (_, e) =>
+        {
+            _store.Config.WidthDip = Math.Round(e.NewValue);
+            _store.Config.Sanitize();
+            _widthLabel.Text = $"{_store.Config.WidthDip:0} dp";
+            _store.Save();
+            if (_expanded) ApplyLayout(show: true);
+        };
+        widthGrid.Children.Add(slider);
+        widthGrid.Children.Add(_widthLabel);
+        widthBody.Children.Add(widthGrid);
+        AddDescription(widthBody, "默认 328 dp，大致对应参考占屏比例，可调 288–520 dp。");
+        PageHost.Children.Add(widthCard);
+
+        var (earCard, earBody) = MakeCard("小三角位置");
+        var reset = new Button
+        {
+            Content = new TextBlock { Text = "重置两侧小三角到居中", FontSize = 14 },
+            Height = 44,
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        reset.Click += (_, _) =>
+        {
+            _store.Config.LeftEarY = 0.5;
+            _store.Config.RightEarY = 0.5;
+            _store.Save();
+            App.Current.UpdateShell();
+        };
+        earBody.Children.Add(reset);
+        AddDescription(earBody, "也可以直接按住侧边小三角上下拖动。");
+        PageHost.Children.Add(earCard);
+
+        var (fileCard, fileBody) = MakeCard("配置文件");
+        fileBody.Children.Add(new TextBlock { Text = _store.Path, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
+        var open = new Button
+        {
+            Content = new TextBlock { Text = "打开配置文件夹", FontSize = 14 },
+            Height = 44,
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        open.Click += (_, _) => QuickActions.OpenFolder(_store.Dir);
+        fileBody.Children.Add(open);
+        PageHost.Children.Add(fileCard);
+
+        var (aboutCard, aboutBody) = MakeCard("关于");
+        aboutBody.Children.Add(new TextBlock { Text = "WinSide 0.2 · WinUI 3 版本", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
+        aboutBody.Children.Add(new TextBlock { Text = "WinUI 3 + Win2D，触屏侧边栏 / 计时器 / 批注", FontSize = 12, Foreground = Theme.Brush(Theme.Muted) });
+        PageHost.Children.Add(aboutCard);
+
+        UpdateSettingsVisuals();
+    }
+
+    private static Button MakeSegment(string text)
+    {
+        return new Button
+        {
+            Content = new TextBlock { Text = text, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+            Height = 44,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private void SetEdge(bool left)
+    {
+        _store.Config.Edge = left ? "left" : "right";
+        _store.Save();
+        UpdateSettingsVisuals();
+        if (_expanded) ApplyLayout(show: true);
+        App.Current.UpdateShell();
+    }
+
+    private void SetDockMode(bool appbar)
+    {
+        _store.Config.DockMode = appbar ? "appbar" : "overlay";
+        _store.Save();
+        UpdateSettingsVisuals();
+        if (_expanded) ApplyLayout(show: true);
+        App.Current.UpdateShell();
+    }
+
+    private void UpdateSettingsVisuals()
+    {
+        void Seg(Button? b, bool selected)
+        {
+            if (b is null) return;
+            b.Background = new SolidColorBrush(selected ? Theme.Accent : Theme.Card);
+            b.BorderBrush = new SolidColorBrush(selected ? Theme.Accent : Theme.Border);
+            if (b.Content is TextBlock tb) tb.Foreground = new SolidColorBrush(selected ? Theme.Bg : Theme.Text);
+        }
+        Seg(_edgeLeftButton, _store.Config.IsLeft);
+        Seg(_edgeRightButton, !_store.Config.IsLeft);
+        Seg(_modeAppBarButton, _store.Config.IsAppBar);
+        Seg(_modeOverlayButton, !_store.Config.IsAppBar);
+    }
+
+    private void UpdateMetrics()
+    {
+        var m = _monitor.Metrics;
+        if (_cpuText is null || _memText is null || _diskText is null) return;
+        _cpuText.Text = $"{m.CpuPercent:0}%";
+        _memText.Text = $"{m.MemoryUsedGb:F1} / {m.MemoryTotalGb:F1} GB";
+        _diskText.Text = $"剩余 {m.DiskFreeGb:F1} / {m.DiskTotalGb:F1} GB";
+        _cpuBar!.Value = m.CpuPercent;
+        _memBar!.Value = m.MemoryPercent;
+        _diskBar!.Value = m.DiskPercent;
+    }
+}

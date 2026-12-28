@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, unbounded};
@@ -48,6 +48,9 @@ pub struct WinSideApp {
     sysmon: SysMonitor,
     timer: Option<TimerWindow>,
     annotate: Option<AnnotateController>,
+    annotating: bool,
+    annotate_restore: bool,
+    pending_annotate: Option<Instant>,
     force_layout: bool,
     drift_checks: u8,
     logged_logic: bool,
@@ -144,6 +147,9 @@ impl WinSideApp {
                     None
                 }
             },
+            annotating: false,
+            annotate_restore: false,
+            pending_annotate: None,
             force_layout: true,
             drift_checks: 40,
             logged_logic: false,
@@ -187,6 +193,7 @@ impl WinSideApp {
             handle_height_dp: self.store.config.handle_height_dp,
             left_handle_y: self.store.config.left_handle_y,
             right_handle_y: self.store.config.right_handle_y,
+            hide_ears: self.annotating || self.pending_annotate.is_some(),
         };
 
         let result = dock.apply(request);
@@ -240,6 +247,24 @@ impl WinSideApp {
         ctx.request_repaint();
     }
 
+    /// Collapses the sidebar (and hides the ears) before the annotation overlay
+    /// appears; the actual overlay starts a moment later so the captured
+    /// background no longer contains the sidebar.
+    fn request_annotate(&mut self, ctx: &Context) {
+        if self.annotate.is_none() || self.annotating || self.pending_annotate.is_some() {
+            return;
+        }
+        self.annotating = true;
+        self.annotate_restore = self.expanded;
+        self.pending_annotate = Some(Instant::now() + Duration::from_millis(140));
+        if self.expanded {
+            self.set_expanded(ctx, false, self.expanded_edge);
+        } else {
+            self.apply_dock(ctx);
+        }
+        ctx.request_repaint_after(Duration::from_millis(140));
+    }
+
     fn open_config_dir(&mut self) {
         let dir = self.store.dir().to_path_buf();
         let result = std::fs::create_dir_all(&dir).and_then(|_| {
@@ -274,11 +299,7 @@ impl WinSideApp {
                     timer.toggle();
                 }
             }
-            AppCommand::AnnotateStart => {
-                if let Some(controller) = &self.annotate {
-                    controller.start(self.expanded_edge);
-                }
-            }
+            AppCommand::AnnotateStart => self.request_annotate(ctx),
             AppCommand::HandleMoved { side, y_ratio } => {
                 self.store.config.set_handle_y(side, y_ratio);
                 if let Some(windows) = &self.handle_windows {
@@ -363,12 +384,12 @@ impl WinSideApp {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| match self.page {
-                Page::Tools => self.ui_tools(ui),
+                Page::Tools => self.ui_tools(ui, ctx),
                 Page::Settings => self.ui_settings(ui, ctx),
             });
     }
 
-    fn ui_tools(&mut self, ui: &mut Ui) {
+    fn ui_tools(&mut self, ui: &mut Ui, ctx: &Context) {
         let mut launch_action: Option<&QuickAction> = None;
         widgets::card(ui, |ui| {
             widgets::section_title(ui, "快捷工具");
@@ -432,8 +453,8 @@ impl WinSideApp {
         if open_timer && let Some(timer) = &self.timer {
             timer.show();
         }
-        if start_annotate && let Some(controller) = &self.annotate {
-            controller.start(self.expanded_edge);
+        if start_annotate {
+            self.request_annotate(ctx);
         }
 
         ui.add_space(10.0);
@@ -784,6 +805,28 @@ impl eframe::App for WinSideApp {
             self.handle_command(ctx, command);
         }
 
+        if let Some(deadline) = self.pending_annotate {
+            let now = Instant::now();
+            if now >= deadline {
+                self.pending_annotate = None;
+                if let Some(controller) = &self.annotate {
+                    controller.start(self.expanded_edge);
+                }
+            } else {
+                ctx.request_repaint_after(deadline - now);
+            }
+        }
+
+        let annotate_active = self.annotate.as_ref().is_some_and(|c| c.is_active());
+        if self.annotating && !annotate_active && self.pending_annotate.is_none() {
+            self.annotating = false;
+            if self.annotate_restore {
+                self.annotate_restore = false;
+                self.set_expanded(ctx, true, self.expanded_edge);
+            }
+            ctx.request_repaint();
+        }
+
         // The shell can move a freshly resized/reserved window into the new work
         // area shortly after the AppBar reservation changes. Detect and correct
         // that without re-registering the AppBars.
@@ -798,7 +841,9 @@ impl eframe::App for WinSideApp {
         self.apply_dock(ctx);
         self.sysmon.set_active(self.expanded);
 
-        let delay = if self.drift_checks > 0 {
+        let delay = if self.annotating || self.pending_annotate.is_some() {
+            Duration::from_millis(150)
+        } else if self.drift_checks > 0 {
             self.drift_checks -= 1;
             Duration::from_millis(150)
         } else if self.expanded {

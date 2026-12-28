@@ -61,7 +61,7 @@ impl Default for Config {
         Self {
             edge: DockEdge::Right,
             dock_mode: DockMode::Appbar,
-            expanded_width_dp: 360.0,
+            expanded_width_dp: 328.0,
             handle_width_dp: 28.0,
             handle_height_dp: 56.0,
             left_handle_y: 0.5,
