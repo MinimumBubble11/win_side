@@ -45,6 +45,11 @@ dotnet build WinSide\WinSide.csproj -c Debug
 - `WinSide.csproj` 设置了 `EnableMsixTooling=true` + `WindowsAppSDKSelfContained=true` + `WindowsPackageType=None`，确保只装 .NET SDK（没有 Visual Studio UWP 工作负载）时也能生成 `resources.pri` 并自包含运行。
 - `winui3/NuGet.Config` 显式指向 nuget.org（本机全局 NuGet 源为空）。
 
+## 已知问题与处理
+
+- **侧边栏/计时器窗口四周有一圈 1px 白边**：WinUI 3 的无边框窗口在系统浅色主题下仍会保留系统绘制的浅色边框，且 `SetWindowRgn` 圆角裁剪切边会露出窗口默认白色背景。修复：`App.xaml` 设置 `RequestedTheme="Dark"`；窗口创建后调用 `WindowHelper.ApplyBorderlessDarkFrame(hwnd)`（`DwmSetWindowAttribute` 开启深色框架 + 去掉 `WS_CAPTION/WS_THICKFRAME/WS_BORDER/WS_DLGFRAME` 等边框样式 + `SWP_FRAMECHANGED`）。
+- **按钮出现白色焦点框**：`App.xaml` 里覆盖了全局 `Button` 样式，设置 `UseSystemFocusVisuals=False` 与 `IsTabStop=False`（触屏界面不需要键盘焦点视觉）。
+
 ## 尚未完成（后续）
 
 - 托盘图标与单实例唤醒

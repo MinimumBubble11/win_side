@@ -81,6 +81,7 @@ public sealed partial class AnnotationWindow : Window
             presenter.IsMinimizable = false;
             presenter.IsAlwaysOnTop = true;
         }
+        WindowHelper.ApplyBorderlessDarkFrame(_hwnd);
         _appWindow!.MoveAndResize(new RectInt32(_monitorRect.Left, _monitorRect.Top, _monitorRect.Width, _monitorRect.Height));
     }
 

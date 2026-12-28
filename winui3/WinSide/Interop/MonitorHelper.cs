@@ -45,6 +45,38 @@ internal static class WindowHelper
     {
         RustCore.SetPanelRegion(hwnd, width, height, radius, roundLeft, roundRight);
     }
+
+    /// <summary>
+    /// Removes the 1px light system frame that WinUI 3 borderless windows keep on
+    /// Windows 10/11, and asks DWM to draw the frame in dark mode.
+    /// </summary>
+    public static void ApplyBorderlessDarkFrame(IntPtr hwnd)
+    {
+        // DWM dark frame: 20 = DWMWA_USE_IMMERSIVE_DARK_MODE, 19 = pre-20H1 variant.
+        var dark = 1;
+        Native.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+        Native.DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
+        // DWMWA_BORDER_COLOR (Windows 11+); ignored on Windows 10.
+        var border = 0x0021150D; // #0D1521 in COLORREF (0x00BBGGRR)
+        Native.DwmSetWindowAttribute(hwnd, 34, ref border, sizeof(int));
+
+        var style = Native.GetWindowStyle(hwnd, Native.GWL_STYLE).ToInt64();
+        style &= ~(Native.WS_CAPTION | Native.WS_THICKFRAME | Native.WS_BORDER | Native.WS_DLGFRAME);
+        Native.SetWindowStyle(hwnd, Native.GWL_STYLE, new IntPtr(style));
+
+        var exStyle = Native.GetWindowStyle(hwnd, Native.GWL_EXSTYLE).ToInt64();
+        exStyle &= ~(Native.WS_EX_CLIENTEDGE | Native.WS_EX_DLGMODALFRAME | Native.WS_EX_WINDOWEDGE | Native.WS_EX_STATICEDGE);
+        Native.SetWindowStyle(hwnd, Native.GWL_EXSTYLE, new IntPtr(exStyle));
+
+        Native.SetWindowPos(
+            hwnd,
+            IntPtr.Zero,
+            0,
+            0,
+            0,
+            0,
+            Native.SWP_FRAMECHANGED | Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+    }
 }
 
 internal sealed class AppBarInterop

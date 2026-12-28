@@ -59,6 +59,7 @@ public sealed partial class SidebarWindow : Window
             presenter.IsMaximizable = false;
             presenter.IsMinimizable = false;
         }
+        WindowHelper.ApplyBorderlessDarkFrame(_hwnd);
     }
 
     public void ShowExpanded(bool left)

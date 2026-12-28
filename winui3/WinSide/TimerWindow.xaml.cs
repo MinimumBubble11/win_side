@@ -62,6 +62,7 @@ public sealed partial class TimerWindow : Window
             presenter.IsMinimizable = false;
             presenter.IsAlwaysOnTop = true;
         }
+        WindowHelper.ApplyBorderlessDarkFrame(_hwnd);
         var monitor = MonitorHelper.Primary();
         var w = (int)Math.Round(WidthDip * monitor.Scale);
         var h = (int)Math.Round(HeightDip * monitor.Scale);
