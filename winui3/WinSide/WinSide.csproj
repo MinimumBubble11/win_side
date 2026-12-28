@@ -25,4 +25,13 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.3.2" />
   </ItemGroup>
+
+  <!-- Build the Rust core library and place winside_core.dll next to WinSide.exe. -->
+  <Target Name="BuildRustCore" BeforeTargets="BeforeBuild">
+    <Exec Command="cargo build --release --manifest-path &quot;$(MSBuildProjectDirectory)\..\..\winside-core\Cargo.toml&quot;" />
+  </Target>
+  <Target Name="CopyRustCore" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\winside-core\target\release\winside_core.dll"
+          DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

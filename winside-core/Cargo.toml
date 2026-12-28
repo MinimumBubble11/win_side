@@ -1,0 +1,24 @@
+[package]
+name = "winside-core"
+version = "0.1.0"
+edition = "2021"
+description = "Native core library for the WinSide WinUI 3 shell"
+license = "MIT"
+
+[lib]
+name = "winside_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true

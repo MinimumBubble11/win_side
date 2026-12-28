@@ -6,11 +6,26 @@ Rust 版之外的 WinUI 3 原型，用来验证原生触控控件、Win2D 批注
 
 - .NET 8 + Windows App SDK 1.6（WinUI 3，非打包自包含）
 - Win2D 1.3.2（批注墨迹）
-- 少量 Win32 P/Invoke：`SetWindowRgn` 圆角、`SHAppBarMessage` 工作区占位、`BitBlt` 冻结截屏、小耳朵窗口
+- **Rust 核心库** [`winside-core`](../winside-core/)（`winside_core.dll`）：系统监控、BitBlt 截屏、AppBar 工作区占位、`SetWindowRgn` 圆角，通过 C ABI + C# P/Invoke 调用
+- 其余 Win32 P/Invoke：小耳朵窗口、窗口定位/DPI 查询
+
+## Rust 核心库（方案 A：DLL 桥接）
+
+`winside-core` 是独立 Rust `cdylib`，导出稳定 C ABI（见 [winside_core.h](../winside-core/winside_core.h)）：
+
+| 导出函数 | 用途 |
+|---|---|
+| `winside_version()` | 核心库版本 |
+| `winside_get_metrics(out)` | CPU / 内存 / C 盘占用（`GetSystemTimes` + `GlobalMemoryStatusEx` + `GetDiskFreeSpaceExW`） |
+| `winside_capture_screen(x,y,w,h,buf,len)` | 冻结截屏 BGRA 像素（`BitBlt(SRCCOPY\|CAPTUREBLT)`） |
+| `winside_appbar_register/remove` | `SHAppBarMessage` 工作区占位 |
+| `winside_set_panel_region` | 内圆角外直角的 `SetWindowRgn` 裁剪 |
+
+`WinSide.csproj` 里的 `BuildRustCore` / `CopyRustCore` 目标会在 `dotnet build` 前自动执行 `cargo build --release` 并把 `winside_core.dll` 复制到输出目录，因此构建时需要 Rust 工具链与 .NET 8 SDK。
 
 ## 已实现
 
-- **侧边栏**：按参考比例（宽约 21.3% 屏宽，默认 328 dp；高约 45.2% 屏高；贴边垂直居中，内侧圆角），左侧/右侧展开，支持占用工作区（AppBar）与悬浮覆盖两种模式；工具页（快捷工具、授课工具、系统状态）与设置页。
+- **侧边栏**：按参考比例（宽约 21.3% 屏宽，默认 328 dp；高约 45.2% 屏高；贴边垂直居中，内侧圆角），左侧/右侧展开，支持占用工作区（AppBar）与悬浮覆盖两种模式；工具页（快捷工具、授课工具、系统状态）与设置页。系统状态、AppBar、圆角、截屏均由 Rust 核心库提供。
 - **两侧小耳朵**：Win32 原生悬浮窗口，点击展开、上下拖动调整位置，不抢焦点。
 - **独立计时器**：时/分/秒三列滚动选择器（点击上下行、滚轮、触控拖动 + 惯性吸附），下方居中圆形播放/暂停键；`00:00` 正计时，其它时间倒计时；结束时响铃并显示“时间到！”；可拖动窗口。
 - **随时批注**：启动时先收起侧栏并隐藏耳朵，冻结截屏后进入全屏 Win2D 批注窗口；侧边垂直居中工具栏（图标 + 文字：笔 / 橡皮 / 撤销 / 保存 / 退出）；再次点击“笔”弹出色盘（5 色 + 3 档粗细）；橡皮拖动擦除、再次点击“橡皮”弹出“滑动清屏”；保存 PNG 到“图片\WinSide\批注_日期_时间.png”；Esc 或退出返回并恢复侧栏展开。

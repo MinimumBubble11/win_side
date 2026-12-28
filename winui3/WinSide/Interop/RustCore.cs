@@ -1,0 +1,115 @@
+using System.Runtime.InteropServices;
+
+namespace WinSide.Interop;
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RustMetrics
+{
+    public double CpuPercent;
+    public double MemoryPercent;
+    public double MemoryUsedGb;
+    public double MemoryTotalGb;
+    public double DiskPercent;
+    public double DiskFreeGb;
+    public double DiskTotalGb;
+}
+
+/// <summary>P/Invoke bridge to the Rust core library (winside-core).</summary>
+internal static class RustCore
+{
+    private const string Dll = "winside_core.dll";
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr winside_version();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_get_metrics(out RustMetrics metrics);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_capture_screen(int x, int y, int w, int h, byte[] buffer, int bufferLen);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_appbar_register(IntPtr hwnd, int edge, int left, int top, int right, int bottom);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void winside_appbar_remove(IntPtr hwnd);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_set_panel_region(IntPtr hwnd, int width, int height, int radius, int roundLeft, int roundRight);
+
+    public static string Version()
+    {
+        try
+        {
+            return Marshal.PtrToStringUTF8(winside_version()) ?? "unknown";
+        }
+        catch
+        {
+            return "unavailable";
+        }
+    }
+
+    public static bool TryGetMetrics(out RustMetrics metrics)
+    {
+        try
+        {
+            return winside_get_metrics(out metrics) == 0;
+        }
+        catch
+        {
+            metrics = default;
+            return false;
+        }
+    }
+
+    public static byte[]? CaptureScreen(Native.RECT rect)
+    {
+        var w = Math.Max(1, rect.Width);
+        var h = Math.Max(1, rect.Height);
+        var buffer = new byte[w * h * 4];
+        try
+        {
+            return winside_capture_screen(rect.Left, rect.Top, w, h, buffer, buffer.Length) == 0 ? buffer : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool AppBarRegister(IntPtr hwnd, int edge, Native.RECT rect)
+    {
+        try
+        {
+            return winside_appbar_register(hwnd, edge, rect.Left, rect.Top, rect.Right, rect.Bottom) == 1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void AppBarRemove(IntPtr hwnd)
+    {
+        try
+        {
+            winside_appbar_remove(hwnd);
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    public static void SetPanelRegion(IntPtr hwnd, int width, int height, int radius, bool roundLeft, bool roundRight)
+    {
+        try
+        {
+            winside_set_panel_region(hwnd, width, height, radius, roundLeft ? 1 : 0, roundRight ? 1 : 0);
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+}

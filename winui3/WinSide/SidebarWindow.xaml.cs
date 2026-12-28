@@ -382,8 +382,8 @@ public sealed partial class SidebarWindow : Window
         PageHost.Children.Add(fileCard);
 
         var (aboutCard, aboutBody) = MakeCard("关于");
-        aboutBody.Children.Add(new TextBlock { Text = "WinSide 0.2 · WinUI 3 版本", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
-        aboutBody.Children.Add(new TextBlock { Text = "WinUI 3 + Win2D，触屏侧边栏 / 计时器 / 批注", FontSize = 12, Foreground = Theme.Brush(Theme.Muted) });
+        aboutBody.Children.Add(new TextBlock { Text = $"WinSide 0.2 · WinUI 3 + Rust Core {RustCore.Version()}", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
+        aboutBody.Children.Add(new TextBlock { Text = "界面：WinUI 3 + Win2D；核心：Rust winside_core.dll（系统监控 / 截屏 / AppBar / 圆角）", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
         PageHost.Children.Add(aboutCard);
 
         UpdateSettingsVisuals();

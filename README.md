@@ -2,7 +2,7 @@
 
 基于 Rust + egui 的 Windows 触控侧边栏小工具。已完成常驻小耳朵、快捷工具、系统监控、独立计时器窗口与随时批注；音量/亮度、截图冻结批注等按里程碑继续接入。
 
-另有一个 WinUI 3 试验版在 [`winui3/`](./winui3/README.md)（.NET 8 + Windows App SDK + Win2D），用于对比原生控件的触控体验；两者可以按“WinUI 3 界面 + Rust 核心库/辅助进程”的方式结合。
+另有一个 WinUI 3 试验版在 [`winui3/`](./winui3/README.md)（.NET 8 + Windows App SDK + Win2D），并已与 Rust 核心库 [`winside-core/`](./winside-core/) 结合：Rust 以 `winside_core.dll`（C ABI）提供系统监控、截屏、AppBar 占位和圆角裁剪，WinUI 3 通过 P/Invoke 调用，界面仍使用原生触控控件。
 
 ## 当前功能
 
