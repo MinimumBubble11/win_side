@@ -215,23 +215,23 @@ public sealed partial class SidebarWindow : Window
     }
 
     /// <summary>Seewo-style vertical tile: rounded square icon with the label below.</summary>
-    private static Button MakeGridTile(string glyph, string label, RoutedEventHandler click)
+    private static Button MakeGridTile(string glyph, string label, RoutedEventHandler click, double scale = 1.0)
     {
         var iconBox = new Border
         {
-            Width = 52,
-            Height = 52,
-            CornerRadius = new CornerRadius(16),
+            Width = 52 * scale,
+            Height = 52 * scale,
+            CornerRadius = new CornerRadius(16 * scale),
             Background = Theme.Brush(Theme.CardActive),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new FontIcon { Glyph = glyph, FontSize = 22, Foreground = Theme.Brush(Theme.Text) },
+            Child = new FontIcon { Glyph = glyph, FontSize = 22 * scale, Foreground = Theme.Brush(Theme.Text) },
         };
-        var stack = new StackPanel { Spacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
+        var stack = new StackPanel { Spacing = 5 * scale, HorizontalAlignment = HorizontalAlignment.Center };
         stack.Children.Add(iconBox);
         stack.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 12,
+            FontSize = 12 * scale,
             Foreground = Theme.Brush(Theme.Muted),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
@@ -240,8 +240,8 @@ public sealed partial class SidebarWindow : Window
         {
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(2, 6, 2, 4),
-            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(2, 6 * scale, 2, 4 * scale),
+            CornerRadius = new CornerRadius(14 * scale),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -266,6 +266,18 @@ public sealed partial class SidebarWindow : Window
     {
         PageHost.Children.Clear();
 
+        // Teaching tools sit on top and are 20% larger than the regular tiles.
+        var (teachCard, teachBody) = MakeCard("授课工具");
+        var teachGrid = NewTileGrid(1);
+        var timerTile = MakeGridTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer(), 1.2);
+        var annotateTile = MakeGridTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync(), 1.2);
+        Grid.SetColumn(timerTile, 0);
+        Grid.SetColumn(annotateTile, 1);
+        teachGrid.Children.Add(timerTile);
+        teachGrid.Children.Add(annotateTile);
+        teachBody.Children.Add(teachGrid);
+        PageHost.Children.Add(teachCard);
+
         var (quickCard, quickBody) = MakeCard("快捷工具");
         var grid = NewTileGrid(2);
         (string Glyph, string Label, string Target)[] actions =
@@ -287,17 +299,6 @@ public sealed partial class SidebarWindow : Window
         }
         quickBody.Children.Add(grid);
         PageHost.Children.Add(quickCard);
-
-        var (teachCard, teachBody) = MakeCard("授课工具");
-        var teachGrid = NewTileGrid(1);
-        var timerTile = MakeGridTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer());
-        var annotateTile = MakeGridTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync());
-        Grid.SetColumn(timerTile, 0);
-        Grid.SetColumn(annotateTile, 1);
-        teachGrid.Children.Add(timerTile);
-        teachGrid.Children.Add(annotateTile);
-        teachBody.Children.Add(teachGrid);
-        PageHost.Children.Add(teachCard);
 
         var (sysCard, sysBody) = MakeCard("系统状态");
         (_cpuText, _cpuBar) = AddMetric(sysBody, "CPU", Theme.Accent);
