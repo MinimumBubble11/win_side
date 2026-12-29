@@ -95,7 +95,7 @@ public sealed partial class SidebarWindow : Window
         var isLeft = _store.Config.IsLeft;
         var width = Math.Max(120, (int)Math.Round(_store.Config.WidthDip * scale));
         var monitorRect = monitor.Monitor;
-        var height = Math.Max(160, (int)Math.Round(monitorRect.Height * 0.452));
+        var height = Math.Max(160, (int)Math.Round(monitorRect.Height * 0.542));
         var maxTop = Math.Max(monitorRect.Top, monitorRect.Bottom - height);
         var top = Math.Clamp(monitorRect.Top + (monitorRect.Height - height) / 2, monitorRect.Top, maxTop);
         var x = isLeft ? monitorRect.Left : monitorRect.Right - width;
@@ -215,23 +215,23 @@ public sealed partial class SidebarWindow : Window
     }
 
     /// <summary>Seewo-style vertical tile: rounded square icon with the label below.</summary>
-    private static Button MakeGridTile(string glyph, string label, RoutedEventHandler click, double scale = 1.0)
+    private static Button MakeGridTile(string glyph, string label, RoutedEventHandler click)
     {
         var iconBox = new Border
         {
-            Width = 52 * scale,
-            Height = 52 * scale,
-            CornerRadius = new CornerRadius(16 * scale),
+            Width = 52,
+            Height = 52,
+            CornerRadius = new CornerRadius(16),
             Background = Theme.Brush(Theme.CardActive),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Child = new FontIcon { Glyph = glyph, FontSize = 22 * scale, Foreground = Theme.Brush(Theme.Text) },
+            Child = new FontIcon { Glyph = glyph, FontSize = 22, Foreground = Theme.Brush(Theme.Text) },
         };
-        var stack = new StackPanel { Spacing = 5 * scale, HorizontalAlignment = HorizontalAlignment.Center };
+        var stack = new StackPanel { Spacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
         stack.Children.Add(iconBox);
         stack.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 12 * scale,
+            FontSize = 12,
             Foreground = Theme.Brush(Theme.Muted),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextAlignment = TextAlignment.Center,
@@ -240,8 +240,8 @@ public sealed partial class SidebarWindow : Window
         {
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(2, 6 * scale, 2, 4 * scale),
-            CornerRadius = new CornerRadius(14 * scale),
+            Padding = new Thickness(2, 6, 2, 4),
+            CornerRadius = new CornerRadius(14),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -266,11 +266,11 @@ public sealed partial class SidebarWindow : Window
     {
         PageHost.Children.Clear();
 
-        // Teaching tools sit on top and are 20% larger than the regular tiles.
+        // Teaching tools sit on top of the tools page.
         var (teachCard, teachBody) = MakeCard("授课工具");
         var teachGrid = NewTileGrid(1);
-        var timerTile = MakeGridTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer(), 1.2);
-        var annotateTile = MakeGridTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync(), 1.2);
+        var timerTile = MakeGridTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer());
+        var annotateTile = MakeGridTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync());
         Grid.SetColumn(timerTile, 0);
         Grid.SetColumn(annotateTile, 1);
         teachGrid.Children.Add(timerTile);

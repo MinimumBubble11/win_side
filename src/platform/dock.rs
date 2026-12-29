@@ -19,7 +19,7 @@ use crate::platform::layout::{self, MonitorLayout, RectPx};
 
 /// Expanded sidebar panel height as a fraction of the full monitor height.
 /// Matches the reference layout: a mid-height floating panel, not full height.
-const SIDEBAR_HEIGHT_RATIO: f32 = 0.452;
+const SIDEBAR_HEIGHT_RATIO: f32 = 0.542;
 const SIDEBAR_RADIUS_DP: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
