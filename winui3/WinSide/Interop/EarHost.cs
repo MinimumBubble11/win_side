@@ -78,7 +78,7 @@ internal sealed class EarHost : IDisposable
         var maxTop = Math.Max(work.Top, work.Bottom - _height);
         var top = Math.Clamp((int)Math.Round(centerY - _height / 2.0), work.Top, maxTop);
         // Leave a small gap instead of sitting flush against the screen edge.
-        var gap = Math.Max(2, (int)Math.Round(6 * _scale));
+        var gap = Math.Max(2, (int)Math.Round(3 * _scale));
         var x = left ? work.Left + gap : work.Right - _width - gap;
         WindowHelper.Position(hwnd, x, top, _width, _height, topmost: true, show: true);
         PaintEar(hwnd, left);
