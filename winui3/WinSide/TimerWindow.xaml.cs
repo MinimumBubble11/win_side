@@ -21,9 +21,12 @@ public sealed partial class TimerWindow : Window
 {
     private const double WidthDip = 340;
     private const double HeightDip = 256;
+    private const string AlarmSoundPath = @"C:\Windows\Media\Alarm01.wav";
+    private const int AlarmTimeoutSeconds = 30;
 
     private readonly TimeWheelPicker _picker = new();
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer _alarmTimer = new() { Interval = TimeSpan.FromSeconds(AlarmTimeoutSeconds) };
     private IntPtr _hwnd;
     private AppWindow? _appWindow;
     private TimerPhase _phase = TimerPhase.Picker;
@@ -32,6 +35,7 @@ public sealed partial class TimerWindow : Window
     private TimeSpan _accumulated;
     private TimeSpan _selection;
     private DateTime? _startedAt;
+    private bool _alarmPlaying;
     private bool _positioned;
     private bool _dragging;
     private Native.POINT _dragCursor;
@@ -45,6 +49,8 @@ public sealed partial class TimerWindow : Window
         PickerHost.Content = _picker;
         _picker.SelectionChanged += (_, _) => UpdateUi();
         _tick.Tick += (_, _) => OnTick();
+        _alarmTimer.Tick += (_, _) => StopAlarm();
+        Closed += (_, _) => StopAlarm();
         ConfigureWindow();
         UpdateUi();
     }
@@ -121,6 +127,7 @@ public sealed partial class TimerWindow : Window
     public void Hide()
     {
         _tick.Stop();
+        StopAlarm();
         Native.ShowWindow(_hwnd, Native.SW_HIDE);
     }
 
@@ -158,6 +165,7 @@ public sealed partial class TimerWindow : Window
                 _phase = TimerPhase.Running;
                 break;
             case TimerPhase.Finished:
+                StopAlarm();
                 _accumulated = TimeSpan.Zero;
                 _startedAt = DateTime.UtcNow;
                 _phase = TimerPhase.Running;
@@ -187,10 +195,34 @@ public sealed partial class TimerWindow : Window
 
     private void CancelToPicker()
     {
+        StopAlarm();
         _phase = TimerPhase.Picker;
         _accumulated = TimeSpan.Zero;
         _startedAt = null;
         _picker.SetSelection(_selection.Hours, _selection.Minutes, _selection.Seconds);
+    }
+
+    private void StartAlarm()
+    {
+        StopAlarm();
+        if (System.IO.File.Exists(AlarmSoundPath))
+        {
+            Native.PlaySound(AlarmSoundPath, IntPtr.Zero, Native.SND_FILENAME | Native.SND_ASYNC | Native.SND_LOOP | Native.SND_NODEFAULT);
+            _alarmPlaying = true;
+        }
+        else
+        {
+            Native.MessageBeep(Native.MB_ICONASTERISK);
+        }
+        _alarmTimer.Start();
+    }
+
+    private void StopAlarm()
+    {
+        _alarmTimer.Stop();
+        if (!_alarmPlaying) return;
+        _alarmPlaying = false;
+        Native.PlaySound(null, IntPtr.Zero, 0);
     }
 
     private void OnTick()
@@ -201,7 +233,7 @@ public sealed partial class TimerWindow : Window
             _phase = TimerPhase.Finished;
             _accumulated = _countdownTotal;
             _startedAt = null;
-            Native.MessageBeep(Native.MB_ICONASTERISK);
+            StartAlarm();
         }
         UpdateUi();
     }

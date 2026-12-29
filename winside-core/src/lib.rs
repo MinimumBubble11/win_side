@@ -401,9 +401,21 @@ fn blend_px(buf: &mut [u32], idx: usize, r: f32, g: f32, b: f32, a: f32) {
     buf[idx] = pack(out_b) | (pack(out_g) << 8) | (pack(out_r) << 16) | (pack(out_a) << 24);
 }
 
-fn paint_ear_pixels(buf: &mut [u32], w: i32, h: i32, radius: f32, arrow: i32, scale: f32) {
-    let wf = w as f32;
-    let hf = h as f32;
+#[allow(clippy::too_many_arguments)]
+fn paint_ear_pixels(
+    buf: &mut [u32],
+    w: i32,
+    h: i32,
+    cap_w: i32,
+    cap_h: i32,
+    radius: f32,
+    arrow: i32,
+    scale: f32,
+) {
+    let wf = cap_w as f32;
+    let hf = cap_h as f32;
+    let ox = (w - cap_w) as f32 / 2.0;
+    let oy = (h - cap_h) as f32 / 2.0;
     let cx = wf / 2.0;
     let cy = hf / 2.0;
     let hw = wf / 2.0;
@@ -422,10 +434,10 @@ fn paint_ear_pixels(buf: &mut [u32], w: i32, h: i32, radius: f32, arrow: i32, sc
     let bottom = (cx - dir * ex, cy + s);
 
     for y in 0..h {
-        let py = y as f32 + 0.5;
+        let py = y as f32 + 0.5 - oy;
         let row = (y * w) as usize;
         for x in 0..w {
-            let px = x as f32 + 0.5;
+            let px = x as f32 + 0.5 - ox;
             let idx = row + x as usize;
             let dist = round_rect_sdf(px, py, cx, cy, hw, hh, r);
 
@@ -455,24 +467,40 @@ fn band_half_cover(thickness: f32, distance: f32) -> f32 {
     (thickness / 2.0 + 0.5 - distance).clamp(0.0, 1.0)
 }
 
-/// Paints the rounded capsule "ear" into a layered window (translucent black
+/// Paints the rounded capsule "ear" centered in a layered window (translucent black
 /// fill, gray outline, optional chevron: 1 points right, 2 points left).
+///
+/// The area outside the capsule is filled with alpha = 1 so the whole window
+/// still hit-tests (alpha = 0 pixels would pass clicks through) while remaining
+/// visually invisible.
+#[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "C" fn winside_paint_ear(
     hwnd: isize,
-    width: i32,
-    height: i32,
+    win_width: i32,
+    win_height: i32,
+    cap_width: i32,
+    cap_height: i32,
     radius: i32,
     arrow: i32,
     scale: f32,
 ) -> i32 {
-    if hwnd == 0 || width <= 0 || height <= 0 {
+    if hwnd == 0 || win_width <= 0 || win_height <= 0 || cap_width <= 0 || cap_height <= 0 {
         return -1;
     }
-    let w = width;
-    let h = height;
-    let mut buf = vec![0u32; (w * h) as usize];
-    paint_ear_pixels(&mut buf, w, h, radius as f32, arrow, scale.max(1.0));
+    let w = win_width;
+    let h = win_height;
+    let mut buf = vec![0x0100_0000u32; (w * h) as usize];
+    paint_ear_pixels(
+        &mut buf,
+        w,
+        h,
+        cap_width,
+        cap_height,
+        radius as f32,
+        arrow,
+        scale.max(1.0),
+    );
 
     unsafe {
         let screen_dc = GetDC(None);

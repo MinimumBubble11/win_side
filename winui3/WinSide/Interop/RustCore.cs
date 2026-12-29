@@ -38,7 +38,7 @@ internal static class RustCore
     private static extern int winside_set_panel_region(IntPtr hwnd, int width, int height, int radius, int roundLeft, int roundRight);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int winside_paint_ear(IntPtr hwnd, int width, int height, int radius, int arrow, float scale);
+    private static extern int winside_paint_ear(IntPtr hwnd, int winWidth, int winHeight, int capWidth, int capHeight, int radius, int arrow, float scale);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_get_volume(out float level);
@@ -176,11 +176,11 @@ internal static class RustCore
         }
     }
 
-    public static void PaintEar(IntPtr hwnd, int width, int height, int radius, int arrow, float scale)
+    public static void PaintEar(IntPtr hwnd, int winWidth, int winHeight, int capWidth, int capHeight, int radius, int arrow, float scale)
     {
         try
         {
-            winside_paint_ear(hwnd, width, height, radius, arrow, scale);
+            winside_paint_ear(hwnd, winWidth, winHeight, capWidth, capHeight, radius, arrow, scale);
         }
         catch
         {

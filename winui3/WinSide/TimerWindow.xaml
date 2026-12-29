@@ -20,7 +20,8 @@
             </Button>
         </Grid>
 
-        <ContentControl x:Name="PickerHost" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        <ContentControl x:Name="PickerHost" Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
         <Grid Grid.Row="2" Width="264" HorizontalAlignment="Center" Margin="0,4,0,6">
             <Grid.ColumnDefinitions>

@@ -22,8 +22,10 @@ internal sealed class EarHost : IDisposable
     private bool _dragging;
     private Native.POINT _dragStartCursor;
     private int _dragStartTop;
-    private int _width;
-    private int _height;
+    private int _capWidth;
+    private int _capHeight;
+    private int _hitWidth;
+    private int _hitHeight;
     private float _scale = 1f;
 
     public EarHost(ConfigStore store, Action<bool> onExpand)
@@ -59,8 +61,11 @@ internal sealed class EarHost : IDisposable
         var scale = monitor.Scale;
         _scale = (float)scale;
         // Slim capsule: 1/5 of the old 28 dp width, then +15% wider and 1/6 shorter.
-        _width = Math.Max(4, (int)Math.Round(28.0 / 5.0 * 1.15 * scale));
-        _height = Math.Max(20, (int)Math.Round(56.0 * 5.0 / 6.0 * scale));
+        _capWidth = Math.Max(4, (int)Math.Round(28.0 / 5.0 * 1.15 * scale));
+        _capHeight = Math.Max(20, (int)Math.Round(56.0 * 5.0 / 6.0 * scale));
+        // The clickable window extends one capsule size outward on every side (3x total).
+        _hitWidth = _capWidth * 3;
+        _hitHeight = _capHeight * 3;
         Place(_left, true, monitor, leftVisible);
         Place(_right, false, monitor, rightVisible);
     }
@@ -75,13 +80,13 @@ internal sealed class EarHost : IDisposable
         var work = monitor.Work;
         var ratio = _store.Config.EarY(left);
         var centerY = work.Top + ratio * work.Height;
-        var maxTop = Math.Max(work.Top, work.Bottom - _height);
-        var top = Math.Clamp((int)Math.Round(centerY - _height / 2.0), work.Top, maxTop);
+        var maxTop = Math.Max(work.Top, work.Bottom - _capHeight);
+        var capsuleTop = Math.Clamp((int)Math.Round(centerY - _capHeight / 2.0), work.Top, maxTop);
         // Leave a small gap instead of sitting flush against the screen edge.
         var gap = Math.Max(2, (int)Math.Round(3 * _scale));
-        var x = left ? work.Left + gap : work.Right - _width - gap;
-        WindowHelper.Position(hwnd, x, top, _width, _height, topmost: true, show: true);
-        PaintEar(hwnd, left);
+        var capsuleLeft = left ? work.Left + gap : work.Right - _capWidth - gap;
+        WindowHelper.Position(hwnd, capsuleLeft - _capWidth, capsuleTop - _capHeight, _hitWidth, _hitHeight, topmost: true, show: true);
+        PaintEar(hwnd);
     }
 
     private static Native.POINT LParamPoint(IntPtr lParam)
@@ -91,17 +96,17 @@ internal sealed class EarHost : IDisposable
     }
 
     /// <summary>Draws the translucent black capsule with its gray outline through the Rust core.</summary>
-    private void PaintEar(IntPtr hwnd, bool left)
+    private void PaintEar(IntPtr hwnd)
     {
-        if (_width <= 0 || _height <= 0) return;
-        RustCore.PaintEar(hwnd, _width, _height, _width / 2, 0, _scale);
+        if (_capWidth <= 0 || _capHeight <= 0) return;
+        RustCore.PaintEar(hwnd, _hitWidth, _hitHeight, _capWidth, _capHeight, _capWidth / 2, 0, _scale);
     }
 
     private void Paint(IntPtr hwnd, bool left)
     {
         var hdc = Native.BeginPaint(hwnd, out var ps);
         if (hdc == IntPtr.Zero) return;
-        PaintEar(hwnd, left);
+        PaintEar(hwnd);
         Native.EndPaint(hwnd, ref ps);
     }
 
@@ -133,8 +138,9 @@ internal sealed class EarHost : IDisposable
                     {
                         host._dragging = true;
                         var monitor = MonitorHelper.Primary();
-                        var maxTop = Math.Max(monitor.Work.Top, monitor.Work.Bottom - host._height);
-                        var top = Math.Clamp(host._dragStartTop + (cur.Y - host._dragStartCursor.Y), monitor.Work.Top, maxTop);
+                        var minTop = monitor.Work.Top - host._capHeight;
+                        var maxTop = Math.Max(minTop, monitor.Work.Bottom - host._capHeight * 2);
+                        var top = Math.Clamp(host._dragStartTop + (cur.Y - host._dragStartCursor.Y), minTop, maxTop);
                         Native.GetWindowRect(hwnd, out var wrMove);
                         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, wrMove.Left, top, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
                     }

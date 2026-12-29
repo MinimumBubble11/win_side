@@ -38,7 +38,9 @@ public sealed class TimeWheelPicker : Grid
     private const double CompactCenterFontSize = 42;
 
     private readonly Column[] _columns = new Column[3];
+    private readonly Grid _grid;
     private readonly DispatcherTimer _animTimer;
+    private int _activeColumn = -1;
     private bool _locked;
     private bool _compact;
     private Windows.UI.Color _centerColor = Theme.Text;
@@ -47,14 +49,20 @@ public sealed class TimeWheelPicker : Grid
 
     public TimeWheelPicker()
     {
-        Width = ColumnWidth * 3 + ColumnGap * 2;
-        Height = RowHeight * VisibleRows;
-        HorizontalAlignment = HorizontalAlignment.Center;
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
-        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+        // The whole picker surface (including the gaps between columns) is draggable.
+        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        _grid = new Grid
+        {
+            Width = ColumnWidth * 3 + ColumnGap * 2,
+            Height = RowHeight * VisibleRows,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnGap) });
+        _grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ColumnWidth) });
 
         int[] mods = [100, 60, 60];
         for (var i = 0; i < 3; i++)
@@ -77,8 +85,7 @@ public sealed class TimeWheelPicker : Grid
                     Height = RowHeight - 4,
                     CornerRadius = new CornerRadius(10),
                     Background = Theme.Brush(Theme.Card),
-                    BorderBrush = Theme.Brush(Theme.Border),
-                    BorderThickness = new Thickness(1),
+                    BorderThickness = new Thickness(0),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                     IsHitTestVisible = false,
@@ -100,21 +107,33 @@ public sealed class TimeWheelPicker : Grid
             col.Root.Children.Add(highlight);
             col.Root.Children.Add(col.Canvas);
             SetColumn(col.Root, i * 2);
-            Children.Add(col.Root);
+            _grid.Children.Add(col.Root);
             _columns[i] = col;
-
-            var index = i;
-            col.Root.PointerPressed += (s, e) => OnPressed(index, e);
-            col.Root.PointerMoved += (s, e) => OnMoved(index, e);
-            col.Root.PointerReleased += (s, e) => OnReleased(index, e);
-            col.Root.PointerCanceled += (s, e) => OnCanceled(index, e);
-            col.Root.PointerCaptureLost += (s, e) => OnCanceled(index, e);
-            col.Root.PointerWheelChanged += (s, e) => OnWheel(index, e);
         }
+        Children.Add(_grid);
+
+        PointerPressed += OnPressed;
+        PointerMoved += OnMoved;
+        PointerReleased += OnReleased;
+        PointerCanceled += OnCanceled;
+        PointerCaptureLost += OnCanceled;
+        PointerWheelChanged += OnWheel;
 
         _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
         _animTimer.Tick += (_, _) => Animate();
         RefreshAll();
+    }
+
+    /// <summary>Maps a horizontal position in the picker to the nearest column.</summary>
+    private static int ColumnIndexAt(double x)
+    {
+        var step = ColumnWidth + ColumnGap;
+        if (x <= 0) return 0;
+        if (x >= step * 2 + ColumnWidth) return 2;
+        var index = (int)(x / step);
+        var inColumn = x - index * step;
+        if (inColumn <= ColumnWidth) return Math.Min(index, 2);
+        return inColumn - ColumnWidth < ColumnGap / 2.0 ? Math.Min(index, 2) : Math.Min(index + 1, 2);
     }
 
     public int Hours { get => _columns[0].Value; set { _columns[0].Value = Wrap(value, 100); RefreshColumn(0); } }
@@ -150,11 +169,12 @@ public sealed class TimeWheelPicker : Grid
 
     private static int Wrap(int v, int mod) => ((v % mod) + mod) % mod;
 
-    private void OnPressed(int index, PointerRoutedEventArgs e)
+    private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_locked) return;
+        if (_locked || _activeColumn >= 0) return;
+        var pt = e.GetCurrentPoint(_grid);
+        var index = ColumnIndexAt(pt.Position.X);
         var col = _columns[index];
-        var pt = e.GetCurrentPoint(col.Root);
         col.Pressed = true;
         col.Dragging = false;
         col.PointerId = e.Pointer.PointerId;
@@ -164,14 +184,17 @@ public sealed class TimeWheelPicker : Grid
         Interop.Native.GetCursorPos(out var cursor);
         col.PressScreenY = cursor.Y;
         col.PressScale = Math.Max(1.0, XamlRoot?.RasterizationScale ?? 1.0);
-        col.Root.CapturePointer(e.Pointer);
+        _activeColumn = index;
+        CapturePointer(e.Pointer);
         e.Handled = true;
     }
 
-    private void OnMoved(int index, PointerRoutedEventArgs e)
+    private void OnMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_locked || _activeColumn < 0) return;
+        var index = _activeColumn;
         var col = _columns[index];
-        if (_locked || !col.Pressed || e.Pointer.PointerId != col.PointerId) return;
+        if (!col.Pressed || e.Pointer.PointerId != col.PointerId) return;
         Interop.Native.GetCursorPos(out var cursor);
         var dy = (cursor.Y - col.PressScreenY) / col.PressScale;
         if (!col.Dragging && Math.Abs(dy) > 4) col.Dragging = true;
@@ -184,16 +207,19 @@ public sealed class TimeWheelPicker : Grid
         e.Handled = true;
     }
 
-    private void OnReleased(int index, PointerRoutedEventArgs e)
+    private void OnReleased(object sender, PointerRoutedEventArgs e)
     {
+        var index = _activeColumn;
+        if (index < 0) return;
         var col = _columns[index];
+        _activeColumn = -1;
         if (!col.Pressed) return;
         var wasDragging = col.Dragging;
         var offset = col.Offset;
         var pressY = col.PressStartY;
         col.Pressed = false;
         col.Dragging = false;
-        col.Root.ReleasePointerCapture(e.Pointer);
+        ReleasePointerCapture(e.Pointer);
         if (_locked) return;
         int steps;
         if (wasDragging)
@@ -216,8 +242,11 @@ public sealed class TimeWheelPicker : Grid
         e.Handled = true;
     }
 
-    private void OnCanceled(int index, PointerRoutedEventArgs e)
+    private void OnCanceled(object sender, PointerRoutedEventArgs e)
     {
+        var index = _activeColumn;
+        if (index < 0) return;
+        _activeColumn = -1;
         var col = _columns[index];
         col.Pressed = false;
         col.Dragging = false;
@@ -225,11 +254,11 @@ public sealed class TimeWheelPicker : Grid
         RefreshColumn(index);
     }
 
-    private void OnWheel(int index, PointerRoutedEventArgs e)
+    private void OnWheel(object sender, PointerRoutedEventArgs e)
     {
         if (_locked) return;
         var delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta / 120;
-        if (delta != 0) Step(index, delta);
+        if (delta != 0) Step(ColumnIndexAt(e.GetCurrentPoint(_grid).Position.X), delta);
         e.Handled = true;
     }
 

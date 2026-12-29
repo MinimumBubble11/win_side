@@ -50,6 +50,11 @@ public static class Native
 
     public const int MB_ICONASTERISK = 0x00000040;
 
+    public const uint SND_ASYNC = 0x0001;
+    public const uint SND_NODEFAULT = 0x0002;
+    public const uint SND_LOOP = 0x0008;
+    public const uint SND_FILENAME = 0x00020000;
+
     public const int RGN_OR = 2;
 
     public const uint MONITOR_DEFAULTTOPRIMARY = 1;
@@ -222,6 +227,10 @@ public static class Native
 
     [DllImport("user32.dll")]
     public static extern bool MessageBeep(uint type);
+
+    /// <summary>Plays a WAV file asynchronously (pass null to stop playback).</summary>
+    [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool PlaySound(string? pszSound, IntPtr hmod, uint fdwSound);
 
     [DllImport("user32.dll")]
     public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);

@@ -22,7 +22,7 @@ int32_t winside_appbar_register(intptr_t hwnd, int32_t edge, int32_t left, int32
 void winside_appbar_remove(intptr_t hwnd);
 int32_t winside_set_panel_region(intptr_t hwnd, int32_t width, int32_t height, int32_t radius, int32_t round_left, int32_t round_right);
 /* paints the rounded capsule side-ear into a layered window (arrow: 1 right, 2 left) */
-int32_t winside_paint_ear(intptr_t hwnd, int32_t width, int32_t height, int32_t radius, int32_t arrow, float scale);
+int32_t winside_paint_ear(intptr_t hwnd, int32_t win_width, int32_t win_height, int32_t cap_width, int32_t cap_height, int32_t radius, int32_t arrow, float scale);
 int32_t winside_get_volume(float* out);
 int32_t winside_set_volume(float level);
 int32_t winside_get_mute(void);

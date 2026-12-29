@@ -1,4 +1,4 @@
-# 构建 WinSide 安装程序：先 dotnet publish 自包含产物，再用 Inno Setup 打包。
+﻿# 构建 WinSide 安装程序：先 dotnet publish 自包含产物，再用 Inno Setup 打包。
 param(
     [string]$Version = "0.3.0",
     [string]$Configuration = "Release"
