@@ -43,6 +43,30 @@ internal static class RustCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_set_volume(float level);
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_start(int edge);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void winside_annotate_stop();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_active();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_tray_init(IntPtr callback);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void winside_tray_shutdown();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_single_instance();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_set_autostart(int enable);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_get_autostart();
+
     public static string Version()
     {
         try
@@ -136,6 +160,102 @@ internal static class RustCore
         try
         {
             return winside_set_volume(level) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateStart(bool leftEdge)
+    {
+        try
+        {
+            return winside_annotate_start(leftEdge ? 0 : 1) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void AnnotateStop()
+    {
+        try
+        {
+            winside_annotate_stop();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    public static bool AnnotateActive()
+    {
+        try
+        {
+            return winside_annotate_active() == 1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TrayInit(IntPtr callback)
+    {
+        try
+        {
+            return winside_tray_init(callback) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void TrayShutdown()
+    {
+        try
+        {
+            winside_tray_shutdown();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    public static bool SingleInstanceAcquire()
+    {
+        try
+        {
+            return winside_single_instance() == 1;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    public static bool SetAutostart(bool enable)
+    {
+        try
+        {
+            return winside_set_autostart(enable ? 1 : 0) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool GetAutostart()
+    {
+        try
+        {
+            return winside_get_autostart() == 1;
         }
         catch
         {

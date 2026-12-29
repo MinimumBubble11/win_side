@@ -24,6 +24,18 @@ int32_t winside_set_panel_region(intptr_t hwnd, int32_t width, int32_t height, i
 int32_t winside_get_volume(float* out);
 int32_t winside_set_volume(float level);
 
+typedef void (*WinSideTrayCallback)(int32_t command);
+int32_t winside_tray_init(WinSideTrayCallback callback);
+void winside_tray_shutdown(void);
+int32_t winside_single_instance(void);
+int32_t winside_set_autostart(int32_t enable);
+int32_t winside_get_autostart(void);
+
+/* overlay annotation; edge: 0 = docked left, non-zero = docked right */
+int32_t winside_annotate_start(int32_t edge);
+void winside_annotate_stop(void);
+int32_t winside_annotate_active(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -88,6 +88,14 @@ public sealed partial class SidebarWindow : Window
         App.Current.UpdateShell();
     }
 
+    /// <summary>Removes the AppBar and hides the window without touching the saved state.</summary>
+    public void Shutdown()
+    {
+        _appbar.Remove();
+        _tick.Stop();
+        Native.ShowWindow(_hwnd, Native.SW_HIDE);
+    }
+
     public void ApplyLayout(bool show)
     {
         var monitor = MonitorHelper.Primary();
@@ -407,6 +415,18 @@ public sealed partial class SidebarWindow : Window
         AddDescription(earBody, "也可以直接按住侧边小三角上下拖动。");
         PageHost.Children.Add(earCard);
 
+        var (autoCard, autoBody) = MakeCard("开机自启");
+        var autoSwitch = new ToggleSwitch
+        {
+            IsOn = RustCore.GetAutostart(),
+            Header = "登录 Windows 后自动启动 WinSide",
+            OnContent = "已开启",
+            OffContent = "已关闭",
+        };
+        autoSwitch.Toggled += (_, _) => RustCore.SetAutostart(autoSwitch.IsOn);
+        autoBody.Children.Add(autoSwitch);
+        PageHost.Children.Add(autoCard);
+
         var (fileCard, fileBody) = MakeCard("配置文件");
         fileBody.Children.Add(new TextBlock { Text = _store.Path, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
         var open = new Button
@@ -422,7 +442,7 @@ public sealed partial class SidebarWindow : Window
 
         var (aboutCard, aboutBody) = MakeCard("关于");
         aboutBody.Children.Add(new TextBlock { Text = $"WinSide 0.3 · WinUI 3 + Rust Core {RustCore.Version()}", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
-        aboutBody.Children.Add(new TextBlock { Text = "界面：WinUI 3 + Win2D；核心：Rust winside_core.dll（系统监控 / 音量 / 截屏 / AppBar / 圆角）", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
+        aboutBody.Children.Add(new TextBlock { Text = "界面：WinUI 3；核心：Rust winside_core.dll（系统监控 / 音量 / AppBar / 圆角 / 托盘 / 透明批注）", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
         PageHost.Children.Add(aboutCard);
 
         UpdateSettingsVisuals();

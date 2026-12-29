@@ -10,25 +10,29 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::{Mutex, OnceLock};
 
-use windows::core::w;
+mod annotate;
+mod gdi_util;
+mod layout;
+mod tray;
+
 use windows::Win32::Foundation::{FILETIME, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, CreateRoundRectRgn,
-    DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HGDIOBJ, RGBQUAD, RGN_OR, ROP_CODE,
-    SRCCOPY,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CombineRgn, CreateCompatibleDC,
+    CreateDIBSection, CreateRectRgn, CreateRoundRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    GetDC, HGDIOBJ, RGBQUAD, RGN_OR, ROP_CODE, ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+    ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage,
 };
+use windows::core::w;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,7 +55,7 @@ struct CpuTimes {
 
 static CPU_STATE: OnceLock<Mutex<Option<CpuTimes>>> = OnceLock::new();
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn winside_version() -> *const c_char {
     static VERSION: &[u8] = b"0.1.0\0";
     VERSION.as_ptr() as *const c_char
@@ -61,7 +65,7 @@ pub extern "C" fn winside_version() -> *const c_char {
 ///
 /// # Safety
 /// `out` must be a valid writable pointer to `WinSideMetrics` (or null).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_get_metrics(out: *mut WinSideMetrics) -> i32 {
     if out.is_null() {
         return -1;
@@ -174,7 +178,7 @@ fn cpu_percent_between(prev: CpuTimes, cur: CpuTimes) -> f32 {
 ///
 /// # Safety
 /// `buffer` must point to at least `buffer_len` writable bytes.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_capture_screen(
     x: i32,
     y: i32,
@@ -228,11 +232,7 @@ pub unsafe extern "C" fn winside_capture_screen(
     let _ = unsafe { DeleteObject(HGDIOBJ(hbmp.0)) };
     let _ = unsafe { DeleteDC(mem_dc) };
     unsafe { ReleaseDC(None, screen_dc) };
-    if blt.is_ok() {
-        0
-    } else {
-        -5
-    }
+    if blt.is_ok() { 0 } else { -5 }
 }
 
 /// Registers the window as an AppBar reserving the given edge rectangle.
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn winside_capture_screen(
 ///
 /// # Safety
 /// `hwnd` must be a valid top-level window handle owned by the calling thread.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_appbar_register(
     hwnd: isize,
     edge: i32,
@@ -293,7 +293,7 @@ pub unsafe extern "C" fn winside_appbar_register(
 ///
 /// # Safety
 /// `hwnd` must be a valid top-level window handle owned by the calling thread.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_appbar_remove(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -311,7 +311,7 @@ pub unsafe extern "C" fn winside_appbar_remove(hwnd: isize) {
 ///
 /// # Safety
 /// `hwnd` must be a valid top-level window handle owned by the calling thread.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_set_panel_region(
     hwnd: isize,
     width: i32,
@@ -377,7 +377,7 @@ fn clamp_volume(level: f32) -> f32 {
 ///
 /// # Safety
 /// `out` must be a valid writable pointer to `f32` (or null).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn winside_get_volume(out: *mut f32) -> i32 {
     if out.is_null() {
         return -1;
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn winside_get_volume(out: *mut f32) -> i32 {
 }
 
 /// Sets the default playback volume from a 0.0..1.0 level. Returns 0 on success.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn winside_set_volume(level: f32) -> i32 {
     if !level.is_finite() {
         return -1;

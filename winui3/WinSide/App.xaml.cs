@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using WinSide.Interop;
 using WinSide.Services;
@@ -6,6 +9,16 @@ namespace WinSide;
 
 public partial class App : Application
 {
+    // Must match the CMD_* constants in winside-core/src/tray.rs.
+    private const int CmdToggle = 1;
+    private const int CmdExpand = 2;
+    private const int CmdCollapse = 3;
+    private const int CmdTimer = 4;
+    private const int CmdAnnotate = 5;
+    private const int CmdOpenConfig = 6;
+    private const int CmdExit = 7;
+    private const int CmdActivate = 8;
+
     public static new App Current => (App)Application.Current;
 
     public ConfigStore Store { get; private set; } = null!;
@@ -13,8 +26,11 @@ public partial class App : Application
     private SidebarWindow? _sidebar;
     private EarHost? _ears;
     private TimerWindow? _timer;
-    private AnnotationWindow? _annotation;
+    private DispatcherQueue? _dispatcher;
+    private DispatcherTimer? _annotateWatch;
     private bool _inAnnotation;
+    private bool _wasExpandedBeforeAnnotation;
+    private bool _annotateLeft;
 
     public App()
     {
@@ -23,9 +39,24 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (!RustCore.SingleInstanceAcquire())
+        {
+            // Another instance received the activation message instead.
+            Exit();
+            return;
+        }
+
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
         Store = new ConfigStore();
         _sidebar = new SidebarWindow(Store);
         _ears = new EarHost(Store, left => _sidebar?.ShowExpanded(left));
+        _sidebar.Closed += (_, _) => Cleanup();
+
+        unsafe
+        {
+            RustCore.TrayInit((IntPtr)(delegate* unmanaged[Cdecl]<int, void>)&OnTrayCommand);
+        }
+
         if (Store.Config.StartCollapsed)
         {
             UpdateShell();
@@ -33,6 +64,44 @@ public partial class App : Application
         else
         {
             _sidebar.ShowExpanded(Store.Config.IsLeft);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnTrayCommand(int command)
+    {
+        var dispatcher = Current?._dispatcher;
+        dispatcher?.TryEnqueue(() => Current?.HandleTrayCommand(command));
+    }
+
+    private void HandleTrayCommand(int command)
+    {
+        switch (command)
+        {
+            case CmdToggle:
+                if (_sidebar is null) return;
+                if (_sidebar.IsExpanded) _sidebar.Collapse();
+                else _sidebar.ShowExpanded(Store.Config.IsLeft);
+                break;
+            case CmdExpand:
+            case CmdActivate:
+                _sidebar?.ShowExpanded(Store.Config.IsLeft);
+                break;
+            case CmdCollapse:
+                _sidebar?.Collapse();
+                break;
+            case CmdTimer:
+                ShowTimer();
+                break;
+            case CmdAnnotate:
+                _ = StartAnnotationAsync();
+                break;
+            case CmdOpenConfig:
+                QuickActions.OpenFolder(Store.Dir);
+                break;
+            case CmdExit:
+                ExitApplication();
+                break;
         }
     }
 
@@ -73,40 +142,93 @@ public partial class App : Application
         _timer.Toggle();
     }
 
+    /// <summary>
+    /// Collapses the sidebar and hands over to the transparent annotation overlay
+    /// implemented by the Rust core (layered window, live screen stays visible).
+    /// </summary>
     public async Task StartAnnotationAsync()
     {
-        if (_inAnnotation || _annotation is not null || _sidebar is null) return;
-        var wasExpanded = _sidebar.IsExpanded;
-        var left = _sidebar.IsLeft;
+        if (_inAnnotation || _sidebar is null) return;
+        _wasExpandedBeforeAnnotation = _sidebar.IsExpanded;
+        _annotateLeft = _sidebar.IsLeft;
         _inAnnotation = true;
-        if (wasExpanded) _sidebar.Collapse();
+        if (_sidebar.IsExpanded) _sidebar.Collapse();
         UpdateShell();
         await Task.Delay(160);
 
-        MonitorInfo monitor;
-        byte[] bgra;
+        if (!RustCore.AnnotateStart(_annotateLeft))
+        {
+            FinishAnnotation();
+            return;
+        }
+        StartAnnotateWatch();
+    }
+
+    private void StartAnnotateWatch()
+    {
+        _annotateWatch?.Stop();
+        _annotateWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _annotateWatch.Tick += (_, _) =>
+        {
+            if (RustCore.AnnotateActive()) return;
+            _annotateWatch?.Stop();
+            FinishAnnotation();
+        };
+        _annotateWatch.Start();
+    }
+
+    private void FinishAnnotation()
+    {
+        _annotateWatch?.Stop();
+        _inAnnotation = false;
+        if (_wasExpandedBeforeAnnotation)
+        {
+            _sidebar?.ShowExpanded(_annotateLeft);
+        }
+        else
+        {
+            UpdateShell();
+        }
+    }
+
+    public void ExitApplication()
+    {
+        Cleanup();
+        Exit();
+    }
+
+    private void Cleanup()
+    {
         try
         {
-            monitor = MonitorHelper.Primary();
-            bgra = ScreenCapture.Capture(monitor.Monitor);
+            _annotateWatch?.Stop();
         }
         catch
         {
-            _inAnnotation = false;
-            if (wasExpanded) _sidebar.ShowExpanded(left);
-            else UpdateShell();
-            return;
+            // ignore
         }
-
-        var window = new AnnotationWindow(monitor, bgra, left);
-        _annotation = window;
-        window.Closed += (_, _) =>
+        if (_inAnnotation)
         {
-            _annotation = null;
+            RustCore.AnnotateStop();
             _inAnnotation = false;
-            if (wasExpanded) _sidebar?.ShowExpanded(left);
-            else UpdateShell();
-        };
-        window.ShowOverlay();
+        }
+        try
+        {
+            _sidebar?.Shutdown();
+        }
+        catch
+        {
+            // ignore
+        }
+        try
+        {
+            _ears?.Dispose();
+            _ears = null;
+        }
+        catch
+        {
+            // ignore
+        }
+        RustCore.TrayShutdown();
     }
 }
