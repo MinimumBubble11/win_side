@@ -42,8 +42,8 @@ pub enum DockEdge {
     Right,
 }
 use crate::gdi_util::{
-    self, FW_REGULAR, FW_SEMIBOLD, IconKind, Rgb, draw_icon, draw_text, fill_circle,
-    fill_round_rect, lparam_xy, point_in_rect,
+    self, FW_REGULAR, FW_SEMIBOLD, Rgb, draw_glyph, draw_text, fill_circle, fill_round_rect,
+    lparam_xy, point_in_rect,
 };
 use crate::layout;
 
@@ -55,11 +55,11 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 /// accumulating alpha, which keeps stroke joints seamless and cheap to blend.
 const STROKE_ALPHA: f32 = 1.0;
 
-const TOOLBAR_W_DP: f32 = 382.0;
+const TOOLBAR_W_DP: f32 = 420.0;
 const TOOLBAR_H_DP: f32 = 76.0;
-const TOOLBAR_BTN_W_DP: f32 = 56.0;
-const TOOLBAR_BTN_H_DP: f32 = 64.0;
-const TOOLBAR_GAP_DP: f32 = 6.0;
+const TOOLBAR_BTN_W_DP: f32 = 60.0;
+const TOOLBAR_BTN_H_DP: f32 = 60.0;
+const TOOLBAR_GAP_DP: f32 = 8.0;
 const TOOLBAR_MARGIN_DP: f32 = 28.0;
 
 const FLUSH_TIMER_ID: usize = 1;
@@ -112,14 +112,15 @@ const TOOLBAR_BUTTONS: [ToolButton; 6] = [
 ];
 
 impl ToolButton {
-    fn icon(self) -> IconKind {
+    /// Glyph from Segoe MDL2 Assets, so toolbar icons match the sidebar's.
+    fn glyph(self) -> u16 {
         match self {
-            Self::Select => IconKind::Select,
-            Self::Pen => IconKind::Pen,
-            Self::Eraser => IconKind::Eraser,
-            Self::Undo => IconKind::Undo,
-            Self::Save => IconKind::Save,
-            Self::Exit => IconKind::Close,
+            Self::Select => 0xE8B0,
+            Self::Pen => 0xE70F,
+            Self::Eraser => 0xE75C,
+            Self::Undo => 0xE7A7,
+            Self::Save => 0xE74E,
+            Self::Exit => 0xE711,
         }
     }
 
@@ -232,7 +233,7 @@ fn empty_state() -> AnnotateState {
         height: 0,
         edge: DockEdge::Right,
         color: SWATCHES[0],
-        width_dp: WIDTHS[1],
+        width_dp: WIDTHS[0],
         tool: ToolKind::Pen,
         popup_kind: PopupKind::None,
         strokes: Vec::new(),
@@ -294,7 +295,7 @@ fn create_windows() -> Result<()> {
         height,
         edge: DockEdge::Right,
         color: SWATCHES[0],
-        width_dp: WIDTHS[1],
+        width_dp: WIDTHS[0],
         tool: ToolKind::Pen,
         popup_kind: PopupKind::None,
         strokes: Vec::new(),
@@ -1905,7 +1906,7 @@ unsafe fn paint_toolbar(hwnd: HWND) {
         let _ = DeleteObject(HGDIOBJ(bg.0));
 
         let dp = |v: f32| (v * snap.scale).round() as i32;
-        let radius = dp(12.0);
+        let radius = dp(14.0);
 
         for (i, button) in TOOLBAR_BUTTONS.iter().enumerate() {
             let rect = toolbar_button_rect(i, w, h, snap.scale);
@@ -1938,14 +1939,14 @@ unsafe fn paint_toolbar(hwnd: HWND) {
 
             // Icon on top, label underneath (same layout as the sidebar tiles).
             let icon_size = dp(22.0);
-            let gap = dp(4.0);
-            let text_h = dp(16.0);
+            let gap = dp(2.0);
+            let text_h = dp(14.0);
             let content_h = icon_size + gap + text_h;
             let top = rect.top + ((rect.bottom - rect.top - content_h).max(0)) / 2;
             let icon_center = ((rect.left + rect.right) / 2, top + icon_size / 2);
-            draw_icon(
+            draw_glyph(
                 hdc,
-                button.icon(),
+                button.glyph(),
                 icon_center,
                 icon_size as f32,
                 icon_color,
@@ -1960,7 +1961,7 @@ unsafe fn paint_toolbar(hwnd: HWND) {
                 hdc,
                 button.label(),
                 &mut text_rect,
-                dp(12.0),
+                dp(10.0),
                 if active || popup_open {
                     FW_SEMIBOLD
                 } else {

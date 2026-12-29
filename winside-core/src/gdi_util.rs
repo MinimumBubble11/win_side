@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
-    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DeleteObject, DrawTextW, Ellipse, FillRect, GetStockObject,
-    HDC, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon,
-    Polyline, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    ANTIALIASED_QUALITY, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen,
+    CreateSolidBrush, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    DeleteObject, DrawTextW, Ellipse, FillRect, GetStockObject, HDC, HGDIOBJ, LineTo, MoveToEx,
+    NULL_BRUSH, NULL_PEN, OUT_DEFAULT_PRECIS, PS_SOLID, Polygon, Polyline, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
@@ -194,6 +195,51 @@ fn arc_points(
         out.push((cx + r * rad.cos(), cy + r * rad.sin()));
     }
     out
+}
+
+/// Draws a glyph from the Windows icon font (Segoe MDL2 Assets) centered at
+/// `center`, matching the smooth look of the sidebar's `FontIcon` glyphs.
+pub unsafe fn draw_glyph(hdc: HDC, glyph: u16, center: (i32, i32), size_px: f32, color: Rgb) {
+    unsafe {
+        let mut wide: Vec<u16> = vec![glyph];
+        let face: Vec<u16> = "Segoe MDL2 Assets\0".encode_utf16().collect();
+        let height = size_px.round().max(1.0) as i32;
+        let font = CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            FW_REGULAR,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            0,
+            PCWSTR(face.as_ptr()),
+        );
+        let old_font = SelectObject(hdc, HGDIOBJ(font.0));
+        let old_color = SetTextColor(hdc, colorref(color));
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let side = (size_px * 2.0).round() as i32;
+        let mut rect = RECT {
+            left: center.0 - side / 2,
+            top: center.1 - side / 2,
+            right: center.0 + side / 2,
+            bottom: center.1 + side / 2,
+        };
+        let _ = DrawTextW(
+            hdc,
+            &mut wide,
+            &mut rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+        SetTextColor(hdc, old_color);
+        SelectObject(hdc, old_font);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+    }
 }
 
 /// Draws a monochrome icon inside a 24x24 logical box centered at `center`.
