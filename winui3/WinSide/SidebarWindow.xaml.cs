@@ -329,6 +329,10 @@ public sealed partial class SidebarWindow : Window
             Grid.SetColumn(tile, i % 4);
             grid.Children.Add(tile);
         }
+        var keyboardTile = MakeGridTile("\uE765", "虚拟键盘", (_, _) => QuickActions.ToggleTouchKeyboard());
+        Grid.SetRow(keyboardTile, actions.Length / 4);
+        Grid.SetColumn(keyboardTile, actions.Length % 4);
+        grid.Children.Add(keyboardTile);
         quickBody.Children.Add(grid);
         PageHost.Children.Add(quickCard);
 

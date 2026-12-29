@@ -38,6 +38,9 @@ internal static class RustCore
     private static extern int winside_set_panel_region(IntPtr hwnd, int width, int height, int radius, int roundLeft, int roundRight);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_paint_ear(IntPtr hwnd, int width, int height, int radius, int arrow, float scale);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_get_volume(out float level);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -57,6 +60,30 @@ internal static class RustCore
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_annotate_active();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_set_tool(int tool);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_get_tool();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_set_color(int index);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_set_width(int index);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_undo();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_clear();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_save();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_annotate_focus();
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_tray_init(IntPtr callback);
@@ -149,6 +176,18 @@ internal static class RustCore
         }
     }
 
+    public static void PaintEar(IntPtr hwnd, int width, int height, int radius, int arrow, float scale)
+    {
+        try
+        {
+            winside_paint_ear(hwnd, width, height, radius, arrow, scale);
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
     public static float? GetVolume()
     {
         try
@@ -227,6 +266,102 @@ internal static class RustCore
         try
         {
             return winside_annotate_active() == 1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateSetTool(int tool)
+    {
+        try
+        {
+            return winside_annotate_set_tool(tool) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static int AnnotateGetTool()
+    {
+        try
+        {
+            return winside_annotate_get_tool();
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    public static bool AnnotateSetColor(int index)
+    {
+        try
+        {
+            return winside_annotate_set_color(index) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateSetWidth(int index)
+    {
+        try
+        {
+            return winside_annotate_set_width(index) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateUndo()
+    {
+        try
+        {
+            return winside_annotate_undo() == 1;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateClear()
+    {
+        try
+        {
+            return winside_annotate_clear() == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateSave()
+    {
+        try
+        {
+            return winside_annotate_save() == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool AnnotateFocus()
+    {
+        try
+        {
+            return winside_annotate_focus() == 0;
         }
         catch
         {

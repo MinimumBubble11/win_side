@@ -5,7 +5,7 @@ Rust 版之外的 WinUI 3 版本：原生触控控件 + Fluent 深色界面，�
 ## 技术栈
 
 - .NET 8 + Windows App SDK 1.6（WinUI 3，非打包自包含）
-- **Rust 核心库** [`winside-core`](../winside-core/)（`winside_core.dll`）：系统监控、音量、BitBlt 截屏、AppBar 工作区占位、`SetWindowRgn` 圆角、托盘/单实例/开机自启、实时透明批注，通过 C ABI + C# P/Invoke 调用
+- **Rust 核心库** [`winside-core`](../winside-core/)（`winside_core.dll`）：系统监控、音量/静音、BitBlt 截屏、AppBar 工作区占位、`SetWindowRgn` 圆角、小耳朵胶囊绘制、托盘/单实例/开机自启、实时透明批注，通过 C ABI + C# P/Invoke 调用
 - 其余 Win32 P/Invoke：小耳朵窗口、窗口定位/DPI 查询
 
 ## Rust 核心库（方案 A：DLL 桥接）
@@ -19,6 +19,7 @@ Rust 版之外的 WinUI 3 版本：原生触控控件 + Fluent 深色界面，�
 | `winside_capture_screen(x,y,w,h,buf,len)` | 冻结截屏 BGRA 像素（`BitBlt(SRCCOPY\|CAPTUREBLT)`） |
 | `winside_appbar_register/remove` | `SHAppBarMessage` 工作区占位 |
 | `winside_set_panel_region` | 内圆角外直角的 `SetWindowRgn` 裁剪 |
+| `winside_paint_ear` | 分层窗口按像素抗锯齿绘制小耳朵胶囊（半透明黑底 + 灰色描边） |
 | `winside_get_volume` / `winside_set_volume` | 默认播放设备音量（Core Audio `IAudioEndpointVolume`） |
 | `winside_get_mute` / `winside_set_mute` | 默认播放设备静音状态与静音开关 |
 | `winside_tray_init/shutdown` | 独立线程托盘图标 + 右键菜单（展开/收起/计时器/批注/配置/退出），命令经回调交给 UI 线程 |
@@ -33,9 +34,11 @@ Rust 版之外的 WinUI 3 版本：原生触控控件 + Fluent 深色界面，�
 ## 已实现
 
 - **侧边栏**（仿希沃侧边栏）：顶部大号时间时钟 + 日期，右上角“设置 / 返回”按钮；快捷工具与授课工具为 4 列网格的“圆角方块图标 + 下方文字”磁贴；底部固定音量滑块；深蓝配色 + 希沃蓝 `#00AEEC`。按参考比例（宽约 21.3% 屏宽，默认 328 dp；高约 54.2% 屏高；贴边垂直居中，内侧圆角），左侧/右侧展开，支持占用工作区（AppBar）与悬浮覆盖两种模式。系统状态、AppBar、圆角、音量、截屏均由 Rust 核心库提供。
-- **两侧小耳朵**：Win32 原生悬浮窗口，点击展开、上下拖动调整位置，不抢焦点。
+- **两侧小耳朵**：Win32 分层悬浮窗口，半透明黑色胶囊 + 灰色描边（无三角箭头，距屏幕边缘 6 dp，宽约 6.4 dp、高约 47 dp），点击展开、上下拖动调整位置，不抢焦点。
+- **快捷工具**：任务管理器 / 记事本 / 计算器 / 画图 / 资源管理器 / 系统设置（直接 ShellExecute 目标，不再经 `explorer.exe` 打开文档文件夹），以及“虚拟键盘”磁贴调用系统触摸键盘 TabTip（`ITipInvocation.Toggle`，失败时回退启动 `TabTip.exe`）。
+- **默认停靠方式**：默认“悬浮覆盖”（可在设置里切换为占用工作区 AppBar）；右上角按钮顺序为“设置”在左、收起箭头在右。
 - **独立计时器**：时/分/秒三列滚动选择器（点击上下行、滚轮、触控拖动 + 惯性吸附），下方居中圆形播放/暂停键；`00:00` 正计时，其它时间倒计时；**开始后只放大显示当前计数并隐藏其它数字**（运行中高亮蓝、暂停白、结束红色“时间到！”）；结束时响铃；可拖动窗口。
-- **随时批注（实时透明覆盖层）**：先收起侧栏并隐藏耳朵，随后由 Rust 创建全屏分层透明窗口 + 侧边工具栏，桌面上实时书写（不冻结画面）；工具栏按钮为 60 dp 圆角正方形，图标在上、文字在下（10 dp 小字），图标取自 `Segoe MDL2 Assets` 图标字体（与侧栏 `FontIcon` 同款，圆润平滑）：选择 / 笔 / 橡皮 / 撤销 / 保存 / 退出；“选择”让覆盖层点击穿透，可正常操作下层窗口而不书写，切回“笔 / 橡皮”恢复书写；默认细笔（3 dp）；再次点击“笔”弹出色盘（5 色 + 3 档粗细），再次点击“橡皮”弹出“滑动清屏”；保存时短暂隐藏覆盖层与工具栏再截屏合成笔迹，导出 PNG 到“图片\WinSide\批注_日期_时间.png”；Esc 或“退出”结束并恢复侧栏展开状态。书写时笔迹按 12 ms 合帧刷新，并且只通过 `UpdateLayeredWindowIndirect` 的脏矩形提交变化区域（笔迹为胶囊体逐像素光栅化）。
+- **随时批注（实时透明覆盖层）**：先收起侧栏并隐藏耳朵，随后由 Rust 创建全屏分层透明覆盖层（只负责笔迹渲染，`winside_annotate_*` 导出工具/颜色/笔宽/撤销/清屏/保存/聚焦），工具栏为独立的 WinUI 窗口 `AnnotateToolbarWindow`（顶部居中置顶、按住按钮或工具栏空白处都可拖动到屏幕任意位置、不进任务栏）；按钮为圆角正方形（原设计 60 dp，累计缩小到 36 dp，约 0.6 倍），图标 13 dp、文字 6.5 dp，`Segoe MDL2 Assets` 图标字体：选择 / 笔 / 橡皮 / 撤销 / 保存 / 退出；“选择”让覆盖层点击穿透，可正常操作下层窗口而不书写，切回“笔 / 橡皮”恢复书写；默认细笔（3 dp）；再次点击“笔”弹出 WinUI 色盘（5 色 + 3 档粗细，弹层可超出工具栏窗口），再次点击“橡皮”弹出“滑动清屏”（自绘滑块：17 dp 滑块、63 dp 行程，松手/清屏/关闭面板都会归零）；保存时短暂隐藏工具栏与覆盖层再截屏合成笔迹，导出 PNG 到“图片\WinSide\批注_日期_时间.png”；Esc 或“退出”结束并恢复侧栏展开状态。书写时笔迹按 12 ms 合帧刷新，并且只通过 `UpdateLayeredWindowIndirect` 的脏矩形提交变化区域（笔迹为胶囊体逐像素光栅化）。
 - **音量与静音**：底部滑块调节系统音量，点击左侧音量图标切换静音（图标变为带叉的静音图标并高亮为红色，拖动滑块会解除静音，启动时读取系统静音状态）。
 - **托盘 / 单实例 / 开机自启**：托盘图标左键切换侧栏展开收起，右键菜单可展开侧栏、收起侧栏、计时器、随时批注、打开配置文件夹、退出（退出会移除 AppBar 与托盘图标）；重复启动第二个实例会唤起已有实例并展开侧栏；设置页新增“开机自启”开关（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。
 
@@ -58,6 +61,7 @@ dotnet build WinSide\WinSide.csproj -c Debug
 
 - **侧边栏/计时器窗口四周有一圈 1px 白边**：WinUI 3 的无边框窗口在系统浅色主题下仍会保留系统绘制的浅色边框，且 `SetWindowRgn` 圆角裁剪切边会露出窗口默认白色背景。修复：`App.xaml` 设置 `RequestedTheme="Dark"`；窗口创建后调用 `WindowHelper.ApplyBorderlessDarkFrame(hwnd)`（`DwmSetWindowAttribute` 开启深色框架 + 去掉 `WS_CAPTION/WS_THICKFRAME/WS_BORDER/WS_DLGFRAME` 等边框样式 + `SWP_FRAMECHANGED`）。
 - **按钮出现白色焦点框**：`App.xaml` 里覆盖了全局 `Button` 样式，设置 `UseSystemFocusVisuals=False` 与 `IsTabStop=False`（触屏界面不需要键盘焦点视觉）。
+- **窗口圆角镂空/锯齿**：之前用 `SetWindowRgn` 裁圆角，与 Windows 11 DWM 自带的圆角半径不一致，边角会露出一弯桌面。现在四角全圆的窗口（计时器、批注工具栏）在 Win11 上改用 `DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_ROUND` 由 DWM 平滑绘制并清掉窗口区域；只能单侧圆角的侧栏/小耳朵关闭 DWM 圆角（`DWMWCP_DONOTROUND`）后继续用区域裁剪，Windows 10 上自动回退为区域裁剪。
 
 ## 尚未完成（后续）
 

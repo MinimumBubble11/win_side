@@ -23,12 +23,6 @@
                 </StackPanel>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Top">
-                <Button x:Name="CollapseButton" Width="36" Height="36" Padding="0" CornerRadius="10"
-                        Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
-                        Click="OnCollapseClick">
-                    <FontIcon x:Name="CollapseIcon" Glyph="&#xE76C;" FontSize="14"
-                              Foreground="{StaticResource AppMutedBrush}" />
-                </Button>
                 <Button x:Name="SettingsButton" Height="36" Padding="10,0" CornerRadius="10"
                         Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
                         Click="OnSettingsClick">
@@ -38,6 +32,12 @@
                         <TextBlock x:Name="SettingsLabel" Text="设置" FontSize="14"
                                    Foreground="{StaticResource AppTextBrush}" VerticalAlignment="Center" />
                     </StackPanel>
+                </Button>
+                <Button x:Name="CollapseButton" Width="36" Height="36" Padding="0" CornerRadius="10"
+                        Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                        Click="OnCollapseClick">
+                    <FontIcon x:Name="CollapseIcon" Glyph="&#xE76C;" FontSize="14"
+                              Foreground="{StaticResource AppMutedBrush}" />
                 </Button>
             </StackPanel>
         </Grid>

@@ -1,3 +1,8 @@
+//! Live transparent annotation overlay: a full-screen per-pixel-alpha layered
+//! window that renders ink strokes in software. The floating toolbar is a
+//! WinUI window (`AnnotateToolbarWindow`) that drives this module through the
+//! `winside_annotate_*` exports.
+
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -13,75 +18,38 @@ macro_rules! warn {
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, EndPaint,
-    FillRect, GetDC, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, RGBQUAD, ROP_CODE, ReleaseDC,
-    SRCCOPY, SelectObject, SetWindowRgn,
+    BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, EndPaint, GetDC, HDC, HGDIOBJ, PAINTSTRUCT, RGBQUAD, ROP_CODE, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
-use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
-    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, MB_ICONASTERISK,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect,
+    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, RegisterClassExW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE, WM_CLOSE, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
+    WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockEdge {
-    Left,
-    Right,
-}
-use crate::gdi_util::{
-    self, FW_REGULAR, FW_SEMIBOLD, Rgb, draw_glyph, draw_text, fill_circle, fill_round_rect,
-    lparam_xy, point_in_rect,
-};
+use crate::gdi_util::{Rgb, lparam_xy};
 use crate::layout;
 
 const OVERLAY_CLASS: PCWSTR = w!("WinSideAnnotateOverlay");
-const TOOLBAR_CLASS: PCWSTR = w!("WinSideAnnotateToolbar");
-const POPUP_CLASS: PCWSTR = w!("WinSideAnnotatePopup");
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-/// Ink is opaque: overlapping capsule segments then replace pixels instead of
-/// accumulating alpha, which keeps stroke joints seamless and cheap to blend.
+
+/// Title of the WinUI toolbar window; raised again whenever the overlay is
+/// activated so its buttons stay clickable above the full-screen overlay.
+const TOOLBAR_TITLE: PCWSTR = w!("WinSide 批注工具");
+
 const STROKE_ALPHA: f32 = 1.0;
-
-const TOOLBAR_W_DP: f32 = 420.0;
-const TOOLBAR_H_DP: f32 = 76.0;
-const TOOLBAR_BTN_W_DP: f32 = 60.0;
-const TOOLBAR_BTN_H_DP: f32 = 60.0;
-const TOOLBAR_GAP_DP: f32 = 8.0;
-const TOOLBAR_MARGIN_DP: f32 = 28.0;
-
 const FLUSH_TIMER_ID: usize = 1;
 const FLUSH_INTERVAL_MS: u32 = 12;
-
-const PALETTE_W_DP: f32 = 240.0;
-const PALETTE_H_DP: f32 = 116.0;
-const CLEAR_W_DP: f32 = 240.0;
-const CLEAR_H_DP: f32 = 96.0;
-const POPUP_GAP_DP: f32 = 12.0;
 const ERASER_RADIUS_DP: f32 = 18.0;
-
-const BG_ELEVATED: Rgb = (36, 50, 79);
-const CARD: Rgb = (42, 58, 92);
-const CARD_HOVER: Rgb = (51, 70, 108);
-const CARD_ACTIVE: Rgb = (60, 83, 127);
-const BORDER: Rgb = (58, 78, 117);
-const ACCENT: Rgb = (0, 174, 236);
-const ACCENT_SOFT: Rgb = (20, 64, 94);
-const TEXT: Rgb = (243, 247, 255);
-const MUTED: Rgb = (171, 187, 216);
-const DANGER: Rgb = (248, 113, 113);
 
 const SWATCHES: [Rgb; 5] = [
     (239, 68, 68),
@@ -93,67 +61,29 @@ const SWATCHES: [Rgb; 5] = [
 const WIDTHS: [f32; 3] = [3.0, 6.0, 10.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ToolButton {
-    Select,
-    Pen,
-    Eraser,
-    Undo,
-    Save,
-    Exit,
-}
-
-const TOOLBAR_BUTTONS: [ToolButton; 6] = [
-    ToolButton::Select,
-    ToolButton::Pen,
-    ToolButton::Eraser,
-    ToolButton::Undo,
-    ToolButton::Save,
-    ToolButton::Exit,
-];
-
-impl ToolButton {
-    /// Glyph from Segoe MDL2 Assets, so toolbar icons match the sidebar's.
-    fn glyph(self) -> u16 {
-        match self {
-            Self::Select => 0xE8B0,
-            Self::Pen => 0xE70F,
-            Self::Eraser => 0xE75C,
-            Self::Undo => 0xE7A7,
-            Self::Save => 0xE74E,
-            Self::Exit => 0xE711,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Select => "选择",
-            Self::Pen => "笔",
-            Self::Eraser => "橡皮",
-            Self::Undo => "撤销",
-            Self::Save => "保存",
-            Self::Exit => "退出",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolKind {
     Select,
     Pen,
     Eraser,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PopupKind {
-    None,
-    Palette,
-    ClearSwipe,
-}
+impl ToolKind {
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Select),
+            1 => Some(Self::Pen),
+            2 => Some(Self::Eraser),
+            _ => None,
+        }
+    }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PopupHit {
-    Swatch(usize),
-    Width(usize),
+    fn code(self) -> i32 {
+        match self {
+            Self::Select => 0,
+            Self::Pen => 1,
+            Self::Eraser => 2,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -165,53 +95,44 @@ struct Stroke {
 
 struct AnnotateState {
     overlay: isize,
-    toolbar: isize,
-    popup: isize,
     active: bool,
     scale: f32,
     mon_left: i32,
     mon_top: i32,
     width: i32,
     height: i32,
-    edge: DockEdge,
-    color: Rgb,
-    width_dp: f32,
+    color_index: usize,
+    width_index: usize,
     tool: ToolKind,
-    popup_kind: PopupKind,
     strokes: Vec<Stroke>,
     current: Option<Stroke>,
     buffer: Vec<u32>,
-    background: Option<Vec<u32>>,
     mem_dc: isize,
     dib: isize,
     dib_bits: isize,
     drawing: bool,
     erasing: bool,
     erase_last: Option<(f32, f32)>,
-    clear_progress: f32,
-    clear_dragging: bool,
-    hover: Option<ToolButton>,
-    pressed: Option<ToolButton>,
-    popup_hover: Option<PopupHit>,
-    popup_pressed: Option<PopupHit>,
-    toolbar_pos: (i32, i32),
     dirty: Option<RECT>,
     flush_scheduled: bool,
 }
 
 impl AnnotateState {
-    fn hwnds(&self) -> (HWND, HWND) {
-        (
-            HWND(self.overlay as *mut c_void),
-            HWND(self.toolbar as *mut c_void),
-        )
+    fn hwnd(&self) -> HWND {
+        HWND(self.overlay as *mut c_void)
+    }
+
+    fn color(&self) -> Rgb {
+        SWATCHES[self.color_index.min(SWATCHES.len() - 1)]
+    }
+
+    fn width_dp(&self) -> f32 {
+        WIDTHS[self.width_index.min(WIDTHS.len() - 1)]
     }
 }
 
 static STATE: OnceLock<Mutex<AnnotateState>> = OnceLock::new();
 static OVERLAY_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
-static TOOLBAR_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
-static POPUP_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 
 pub fn is_active() -> bool {
     STATE
@@ -223,45 +144,32 @@ pub fn is_active() -> bool {
 fn empty_state() -> AnnotateState {
     AnnotateState {
         overlay: 0,
-        toolbar: 0,
-        popup: 0,
         active: false,
         scale: 1.0,
         mon_left: 0,
         mon_top: 0,
         width: 0,
         height: 0,
-        edge: DockEdge::Right,
-        color: SWATCHES[0],
-        width_dp: WIDTHS[0],
+        color_index: 0,
+        width_index: 0,
         tool: ToolKind::Pen,
-        popup_kind: PopupKind::None,
         strokes: Vec::new(),
         current: None,
         buffer: Vec::new(),
-        background: None,
         mem_dc: 0,
         dib: 0,
         dib_bits: 0,
         drawing: false,
         erasing: false,
         erase_last: None,
-        clear_progress: 0.0,
-        clear_dragging: false,
-        hover: None,
-        pressed: None,
-        popup_hover: None,
-        popup_pressed: None,
-        toolbar_pos: (0, 0),
         dirty: None,
         flush_scheduled: false,
     }
 }
 
-/// Ensures the annotation windows exist; must be called on the UI thread.
+/// Ensures the overlay window exists; must be called on the UI thread.
 fn ensure_created() -> bool {
     if let Some(shared) = STATE.get() {
-        // Already created: only succeed when windows exist.
         return shared.lock().map(|s| s.overlay != 0).unwrap_or(false);
     }
     match create_windows() {
@@ -280,48 +188,32 @@ fn create_windows() -> Result<()> {
     let mon_top = monitor.monitor.top;
     let width = monitor.monitor.width();
     let height = monitor.monitor.height();
-    let toolbar_w = (TOOLBAR_W_DP * scale).round() as i32;
-    let toolbar_h = (TOOLBAR_H_DP * scale).round() as i32;
 
     let _ = STATE.set(Mutex::new(AnnotateState {
         overlay: 0,
-        toolbar: 0,
-        popup: 0,
         active: false,
         scale,
         mon_left,
         mon_top,
         width,
         height,
-        edge: DockEdge::Right,
-        color: SWATCHES[0],
-        width_dp: WIDTHS[0],
+        color_index: 0,
+        width_index: 0,
         tool: ToolKind::Pen,
-        popup_kind: PopupKind::None,
         strokes: Vec::new(),
         current: None,
         buffer: Vec::new(),
-        background: None,
         mem_dc: 0,
         dib: 0,
         dib_bits: 0,
         drawing: false,
         erasing: false,
         erase_last: None,
-        clear_progress: 0.0,
-        clear_dragging: false,
-        hover: None,
-        pressed: None,
-        popup_hover: None,
-        popup_pressed: None,
-        toolbar_pos: (0, 0),
         dirty: None,
         flush_scheduled: false,
     }));
 
     register_overlay_class()?;
-    register_toolbar_class()?;
-    register_popup_class()?;
     let instance = instance_handle()?;
 
     let overlay_title: Vec<u16> = "WinSide 随时批注"
@@ -346,65 +238,10 @@ fn create_windows() -> Result<()> {
     }
     .context("CreateWindowExW for annotation overlay failed")?;
 
-    let toolbar_title: Vec<u16> = "WinSide 批注工具"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let toolbar = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            TOOLBAR_CLASS,
-            PCWSTR(toolbar_title.as_ptr()),
-            WS_POPUP,
-            0,
-            0,
-            toolbar_w,
-            toolbar_h,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-    }
-    .context("CreateWindowExW for annotation toolbar failed")?;
-
-    let popup_title: Vec<u16> = "WinSide 批注面板"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let popup = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            POPUP_CLASS,
-            PCWSTR(popup_title.as_ptr()),
-            WS_POPUP,
-            0,
-            0,
-            (PALETTE_W_DP * scale).round() as i32,
-            (PALETTE_H_DP * scale).round() as i32,
-            None,
-            None,
-            Some(instance),
-            None,
-        )
-    }
-    .context("CreateWindowExW for annotation popup failed")?;
-
-    apply_round_region(toolbar, toolbar_w, toolbar_h, 14.0, scale);
-    apply_round_region(
-        popup,
-        (PALETTE_W_DP * scale).round() as i32,
-        (PALETTE_H_DP * scale).round() as i32,
-        14.0,
-        scale,
-    );
-
     if let Some(shared) = STATE.get()
         && let Ok(mut s) = shared.lock()
     {
         s.overlay = overlay.0 as isize;
-        s.toolbar = toolbar.0 as isize;
-        s.popup = popup.0 as isize;
     }
 
     Ok(())
@@ -416,16 +253,11 @@ fn create_windows() -> Result<()> {
 /// # Safety
 /// Must be called on a thread with a Win32 message loop (the UI thread).
 #[unsafe(no_mangle)]
-pub extern "C" fn winside_annotate_start(edge: i32) -> i32 {
+pub extern "C" fn winside_annotate_start(_edge: i32) -> i32 {
     if !ensure_created() {
         return -1;
     }
-    let dock_edge = if edge == 0 {
-        DockEdge::Left
-    } else {
-        DockEdge::Right
-    };
-    start_annotation(dock_edge);
+    start_annotation();
     if is_active() { 0 } else { -2 }
 }
 
@@ -439,58 +271,135 @@ pub extern "C" fn winside_annotate_active() -> i32 {
     if is_active() { 1 } else { 0 }
 }
 
-fn apply_round_region(hwnd: HWND, w: i32, h: i32, radius_dp: f32, scale: f32) {
-    let radius = (radius_dp * scale).round() as i32;
-    unsafe {
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
-        if !rgn.0.is_null() {
-            SetWindowRgn(hwnd, Some(rgn), true);
-        }
+/// Selects the active tool: 0 = select (click-through), 1 = pen, 2 = eraser.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_set_tool(tool: i32) -> i32 {
+    let Some(kind) = ToolKind::from_code(tool) else {
+        return -1;
+    };
+    let changed = with_state(|s| {
+        s.tool = kind;
+        s.drawing = false;
+        s.erasing = false;
+        s.erase_last = None;
+        s.overlay
+    })
+    .unwrap_or(0);
+    if changed == 0 {
+        return -2;
     }
+    if kind == ToolKind::Select {
+        let _ = unsafe { ReleaseCapture() };
+    }
+    apply_tool_mode();
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_get_tool() -> i32 {
+    with_state(|s| s.tool.code()).unwrap_or(-1)
+}
+
+/// Selects the ink color (0..4) from the fixed swatch palette.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_set_color(index: i32) -> i32 {
+    let Ok(index) = usize::try_from(index) else {
+        return -1;
+    };
+    if index >= SWATCHES.len() {
+        return -1;
+    }
+    with_state(|s| s.color_index = index);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_get_color() -> i32 {
+    with_state(|s| s.color_index as i32).unwrap_or(-1)
+}
+
+/// Selects the ink width (0..2: thin / medium / thick).
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_set_width(index: i32) -> i32 {
+    let Ok(index) = usize::try_from(index) else {
+        return -1;
+    };
+    if index >= WIDTHS.len() {
+        return -1;
+    }
+    with_state(|s| s.width_index = index);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_get_width() -> i32 {
+    with_state(|s| s.width_index as i32).unwrap_or(-1)
+}
+
+/// Removes the most recent stroke. Returns 1 when a stroke was removed.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_undo() -> i32 {
+    let removed = with_state(|s| {
+        if !s.active {
+            return (false, 0);
+        }
+        let removed = s.strokes.pop().is_some();
+        (removed, s.overlay)
+    })
+    .unwrap_or((false, 0));
+    if removed.0 && removed.1 != 0 {
+        redraw_all(HWND(removed.1 as *mut c_void));
+    }
+    if removed.0 { 1 } else { 0 }
+}
+
+/// Clears every stroke. Returns 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_clear() -> i32 {
+    if !is_active() {
+        return -1;
+    }
+    clear_strokes();
+    0
+}
+
+/// Saves the current screen with the ink composited on top. Returns 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_save() -> i32 {
+    match save_annotation() {
+        Ok(_path) => 0,
+        Err(_err) => -1,
+    }
+}
+
+/// Brings the overlay back to the foreground so drawing and Esc keep working
+/// after interacting with the toolbar window.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_annotate_focus() -> i32 {
+    let overlay = with_state(|s| s.overlay).unwrap_or(0);
+    if overlay == 0 {
+        return -1;
+    }
+    let hwnd = HWND(overlay as *mut c_void);
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return -2;
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    0
 }
 
 fn register_overlay_class() -> Result<()> {
-    register_class(
-        OVERLAY_CLASS,
-        Some(overlay_wnd_proc),
-        IDC_ARROW,
-        &OVERLAY_CLASS_REGISTERED,
-    )
-}
-
-fn register_toolbar_class() -> Result<()> {
-    register_class(
-        TOOLBAR_CLASS,
-        Some(toolbar_wnd_proc),
-        IDC_ARROW,
-        &TOOLBAR_CLASS_REGISTERED,
-    )
-}
-
-fn register_popup_class() -> Result<()> {
-    register_class(
-        POPUP_CLASS,
-        Some(popup_wnd_proc),
-        IDC_ARROW,
-        &POPUP_CLASS_REGISTERED,
-    )
-}
-
-fn register_class(
-    name: PCWSTR,
-    wnd_proc: windows::Win32::UI::WindowsAndMessaging::WNDPROC,
-    cursor: PCWSTR,
-    registered: &OnceLock<()>,
-) -> Result<()> {
-    if registered.get().is_some() {
+    if OVERLAY_CLASS_REGISTERED.get().is_some() {
         return Ok(());
     }
     let instance = instance_handle()?;
-    let cursor = unsafe { LoadCursorW(None, cursor) }.unwrap_or_default();
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: WNDCLASS_STYLES(0),
-        lpfnWndProc: wnd_proc,
+        lpfnWndProc: Some(overlay_wnd_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: instance,
@@ -498,7 +407,7 @@ fn register_class(
         hCursor: cursor,
         hbrBackground: Default::default(),
         lpszMenuName: PCWSTR::null(),
-        lpszClassName: name,
+        lpszClassName: OVERLAY_CLASS,
         hIconSm: Default::default(),
     };
     let atom = unsafe { RegisterClassExW(&wc) };
@@ -508,7 +417,7 @@ fn register_class(
             return Err(anyhow!("RegisterClassExW failed: {err}"));
         }
     }
-    let _ = registered.set(());
+    let _ = OVERLAY_CLASS_REGISTERED.set(());
     Ok(())
 }
 
@@ -523,27 +432,52 @@ fn with_state<R>(f: impl FnOnce(&mut AnnotateState) -> R) -> Option<R> {
     Some(f(&mut guard))
 }
 
-fn toolbar_position(
-    edge: DockEdge,
-    mon_left: i32,
-    mon_top: i32,
-    mon_w: i32,
-    mon_h: i32,
-    scale: f32,
-) -> (i32, i32) {
-    let dp = |v: f32| (v * scale).round() as i32;
-    let tw = dp(TOOLBAR_W_DP);
-    let th = dp(TOOLBAR_H_DP);
-    let margin = dp(TOOLBAR_MARGIN_DP);
-    let x = match edge {
-        DockEdge::Right => mon_left + mon_w - tw - margin,
-        DockEdge::Left => mon_left + margin,
+/// Makes the overlay click-through while the Select tool is active so the
+/// desktop underneath can be used normally.
+fn apply_tool_mode() {
+    let Some((overlay, tool)) = with_state(|s| (s.overlay, s.tool)) else {
+        return;
     };
-    let y = mon_top + (mon_h - th) / 2;
-    (x, y)
+    if overlay == 0 {
+        return;
+    }
+    let hwnd = HWND(overlay as *mut c_void);
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if tool == ToolKind::Select {
+            current | WS_EX_TRANSPARENT.0 as isize
+        } else {
+            current & !(WS_EX_TRANSPARENT.0 as isize)
+        };
+        if next != current {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        if tool != ToolKind::Select && IsWindowVisible(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
 }
 
-fn start_annotation(edge: DockEdge) {
+/// Keeps the WinUI toolbar above the overlay after the overlay is activated.
+fn raise_toolbar() {
+    unsafe {
+        if let Ok(toolbar) = FindWindowW(None, TOOLBAR_TITLE)
+            && !toolbar.0.is_null()
+        {
+            let _ = SetWindowPos(
+                toolbar,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+fn start_annotation() {
     let Ok(monitor) = layout::primary_monitor() else {
         warn!("cannot start annotation: primary monitor unavailable");
         return;
@@ -560,7 +494,7 @@ fn start_annotation(edge: DockEdge) {
     let Ok(mut s) = shared.lock() else {
         return;
     };
-    if s.overlay == 0 || s.toolbar == 0 || s.popup == 0 || s.active {
+    if s.overlay == 0 || s.active {
         return;
     }
 
@@ -591,43 +525,24 @@ fn start_annotation(edge: DockEdge) {
     s.mon_top = top;
     s.width = width;
     s.height = height;
-    s.edge = edge;
     s.active = true;
     s.tool = ToolKind::Pen;
-    s.popup_kind = PopupKind::None;
+    s.color_index = 0;
+    s.width_index = 0;
     s.drawing = false;
     s.erasing = false;
     s.erase_last = None;
     s.strokes.clear();
     s.current = None;
-    s.background = None;
     s.buffer.resize((width * height) as usize, 0);
     s.buffer.fill(1u32 << 24);
-    s.hover = None;
-    s.pressed = None;
-    s.popup_hover = None;
-    s.popup_pressed = None;
-    s.clear_progress = 0.0;
-    s.clear_dragging = false;
     s.dirty = None;
     s.flush_scheduled = false;
 
-    let toolbar_w = (TOOLBAR_W_DP * scale).round() as i32;
-    let toolbar_h = (TOOLBAR_H_DP * scale).round() as i32;
-    let (tx, ty) = toolbar_position(edge, left, top, width, height, scale);
-    s.toolbar_pos = (tx, ty);
-
-    let (overlay, toolbar) = s.hwnds();
-    let popup = HWND(s.popup as *mut c_void);
+    let overlay = s.hwnd();
     drop(s);
 
     unsafe {
-        let radius = (14.0 * scale).round() as i32;
-        let rgn = CreateRoundRectRgn(0, 0, toolbar_w + 1, toolbar_h + 1, radius * 2, radius * 2);
-        if !rgn.0.is_null() {
-            SetWindowRgn(toolbar, Some(rgn), true);
-        }
-        let _ = ShowWindow(popup, SW_HIDE);
         let _ = SetWindowPos(
             overlay,
             Some(HWND_TOPMOST),
@@ -639,29 +554,10 @@ fn start_annotation(edge: DockEdge) {
         );
         let _ = ShowWindow(overlay, SW_SHOWNOACTIVATE);
         let _ = SetForegroundWindow(overlay);
-        let _ = SetWindowPos(
-            toolbar,
-            Some(HWND_TOPMOST),
-            tx,
-            ty,
-            toolbar_w,
-            toolbar_h,
-            SWP_NOACTIVATE,
-        );
-        let _ = ShowWindow(toolbar, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            toolbar,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
     }
     apply_tool_mode();
     push_overlay(overlay);
-    info!("annotation started edge={edge:?}");
+    info!("annotation started");
 }
 
 fn stop_annotation() {
@@ -674,7 +570,7 @@ fn stop_annotation() {
     if !s.active {
         return;
     }
-    let overlay = HWND(s.overlay as *mut c_void);
+    let overlay = s.hwnd();
     let _ = unsafe { KillTimer(Some(overlay), FLUSH_TIMER_ID) };
     s.active = false;
     s.tool = ToolKind::Pen;
@@ -683,118 +579,16 @@ fn stop_annotation() {
     s.drawing = false;
     s.erasing = false;
     s.erase_last = None;
-    s.popup_kind = PopupKind::None;
     s.strokes.clear();
     s.current = None;
-    s.background = None;
-    s.hover = None;
-    s.pressed = None;
-    s.popup_hover = None;
-    s.popup_pressed = None;
-    s.clear_progress = 0.0;
-    s.clear_dragging = false;
-    let (overlay, toolbar) = s.hwnds();
-    let popup = HWND(s.popup as *mut c_void);
     drop(s);
 
     let _ = unsafe { ReleaseCapture() };
     unsafe {
         let _ = ShowWindow(overlay, SW_HIDE);
-        let _ = ShowWindow(toolbar, SW_HIDE);
-        let _ = ShowWindow(popup, SW_HIDE);
     }
+    apply_tool_mode();
     info!("annotation stopped");
-}
-
-// ---------- Popups ----------
-
-fn open_popup(kind: PopupKind) {
-    let Some(shared) = STATE.get() else {
-        return;
-    };
-    let Ok(mut s) = shared.lock() else {
-        return;
-    };
-    if s.popup == 0 || !s.active || kind == PopupKind::None {
-        return;
-    }
-    s.popup_kind = kind;
-    s.popup_hover = None;
-    s.popup_pressed = None;
-    s.clear_progress = 0.0;
-    s.clear_dragging = false;
-
-    let scale = s.scale;
-    let dp = |v: f32| (v * scale).round() as i32;
-    let (pw_dp, ph_dp) = match kind {
-        PopupKind::Palette => (PALETTE_W_DP, PALETTE_H_DP),
-        PopupKind::ClearSwipe => (CLEAR_W_DP, CLEAR_H_DP),
-        PopupKind::None => return,
-    };
-    let pw = dp(pw_dp);
-    let ph = dp(ph_dp);
-    let tw = dp(TOOLBAR_W_DP);
-    let th = dp(TOOLBAR_H_DP);
-    let gap = dp(POPUP_GAP_DP);
-    let (tx, ty) = s.toolbar_pos;
-    let x = match s.edge {
-        DockEdge::Right => tx - pw - gap,
-        DockEdge::Left => tx + tw + gap,
-    };
-    let x = x.clamp(s.mon_left + dp(8.0), s.mon_left + s.width - pw - dp(8.0));
-    let y = (ty + (th - ph) / 2).clamp(s.mon_top + dp(8.0), s.mon_top + s.height - ph - dp(8.0));
-    let popup = HWND(s.popup as *mut c_void);
-    drop(s);
-
-    unsafe {
-        apply_round_region(popup, pw, ph, 14.0, scale);
-        let _ = SetWindowPos(popup, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE);
-        let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            popup,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-    }
-    invalidate_toolbar();
-}
-
-fn invalidate_toolbar() {
-    let toolbar = with_state(|s| s.toolbar).unwrap_or(0);
-    if toolbar != 0 {
-        unsafe {
-            let _ = InvalidateRect(Some(HWND(toolbar as *mut c_void)), None, false);
-        }
-    }
-}
-
-fn close_popup() {
-    let Some(shared) = STATE.get() else {
-        return;
-    };
-    let Ok(mut s) = shared.lock() else {
-        return;
-    };
-    let popup = s.popup;
-    let was = s.popup_kind != PopupKind::None;
-    s.popup_kind = PopupKind::None;
-    s.popup_hover = None;
-    s.popup_pressed = None;
-    s.clear_progress = 0.0;
-    s.clear_dragging = false;
-    drop(s);
-    if was && popup != 0 {
-        unsafe {
-            let _ = ShowWindow(HWND(popup as *mut c_void), SW_HIDE);
-        }
-    }
-    if was {
-        invalidate_toolbar();
-    }
 }
 
 // ---------- Overlay painting & software strokes ----------
@@ -994,8 +788,8 @@ fn overlay_begin(hwnd: HWND, x: f32, y: f32) {
     if !s.active {
         return;
     }
-    let color = s.color;
-    let width_px = s.width_dp * s.scale;
+    let color = s.color();
+    let width_px = s.width_dp() * s.scale;
     s.drawing = true;
     s.current = Some(Stroke {
         color,
@@ -1198,7 +992,7 @@ fn clear_strokes() {
     s.strokes.clear();
     s.current = None;
     rebuild_buffer(&mut s);
-    let overlay = HWND(s.overlay as *mut c_void);
+    let overlay = s.hwnd();
     drop(s);
     push_overlay(overlay);
 }
@@ -1383,39 +1177,33 @@ fn capture_screen(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<u32>> {
     }
 }
 
-/// Hides the overlay windows so the live screen underneath can be captured.
-fn hide_windows_for_capture() -> Vec<(HWND, RECT)> {
-    let mut saved = Vec::new();
-    let Some(shared) = STATE.get() else {
-        return saved;
-    };
-    let Ok(s) = shared.lock() else {
-        return saved;
-    };
-    for raw in [s.overlay, s.toolbar, s.popup] {
-        if raw == 0 {
-            continue;
-        }
-        let hwnd = HWND(raw as *mut c_void);
-        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-            continue;
-        }
-        let mut rect = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-            saved.push((hwnd, rect));
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
+/// Hides the overlay so the live screen underneath can be captured. The WinUI
+/// toolbar hides itself before calling `winside_annotate_save`.
+fn hide_overlay_for_capture() -> Option<RECT> {
+    let overlay = with_state(|s| s.overlay).unwrap_or(0);
+    if overlay == 0 {
+        return None;
     }
-    saved
+    let hwnd = HWND(overlay as *mut c_void);
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return None;
+    }
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    Some(rect)
 }
 
-fn restore_windows_after_capture(saved: &[(HWND, RECT)]) {
-    for &(hwnd, rect) in saved {
+fn restore_overlay_after_capture(rect: Option<RECT>) {
+    if let Some(rect) = rect
+        && let Some(overlay) = with_state(|s| s.overlay)
+        && overlay != 0
+    {
         unsafe {
             let _ = SetWindowPos(
-                hwnd,
+                HWND(overlay as *mut c_void),
                 Some(HWND_TOPMOST),
                 rect.left,
                 rect.top,
@@ -1428,7 +1216,7 @@ fn restore_windows_after_capture(saved: &[(HWND, RECT)]) {
 }
 
 fn save_annotation() -> Result<PathBuf> {
-    let saved = hide_windows_for_capture();
+    let saved = hide_overlay_for_capture();
     std::thread::sleep(std::time::Duration::from_millis(90));
     let background = with_state(|s| {
         if s.active {
@@ -1439,7 +1227,7 @@ fn save_annotation() -> Result<PathBuf> {
     })
     .flatten()
     .and_then(|(left, top, w, h)| capture_screen(left, top, w, h));
-    restore_windows_after_capture(&saved);
+    restore_overlay_after_capture(saved);
 
     let rendered = with_state(|s| {
         if !s.active {
@@ -1504,36 +1292,6 @@ fn save_annotation() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn bring_windows_to_front() {
-    let (toolbar, popup, popup_visible) =
-        with_state(|s| (s.toolbar, s.popup, s.popup_kind != PopupKind::None))
-            .unwrap_or((0, 0, false));
-    unsafe {
-        if toolbar != 0 {
-            let _ = SetWindowPos(
-                HWND(toolbar as *mut c_void),
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-        if popup_visible && popup != 0 {
-            let _ = SetWindowPos(
-                HWND(popup as *mut c_void),
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-    }
-}
-
 unsafe extern "system" fn overlay_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1566,11 +1324,6 @@ unsafe extern "system" fn overlay_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_LBUTTONDOWN => {
-            let popup_open = with_state(|s| s.popup_kind != PopupKind::None).unwrap_or(false);
-            if popup_open {
-                close_popup();
-                return LRESULT(0);
-            }
             let tool = with_state(|s| s.tool).unwrap_or(ToolKind::Pen);
             if tool == ToolKind::Select {
                 return LRESULT(0);
@@ -1626,7 +1379,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_ACTIVATE => {
             let active = (wparam.0 & 0xFFFF) != 0;
             if active {
-                bring_windows_to_front();
+                raise_toolbar();
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
@@ -1635,783 +1388,5 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
-// ---------- Toolbar ----------
-
-fn toolbar_button_rect(index: usize, w: i32, h: i32, scale: f32) -> RECT {
-    let dp = |v: f32| (v * scale).round() as i32;
-    let btn_w = dp(TOOLBAR_BTN_W_DP);
-    let btn_h = dp(TOOLBAR_BTN_H_DP);
-    let gap = dp(TOOLBAR_GAP_DP);
-    let count = TOOLBAR_BUTTONS.len() as i32;
-    let total = btn_w * count + gap * (count - 1);
-    let pad_x = ((w - total) as f32 / 2.0).floor() as i32;
-    let pad_y = ((h - btn_h) as f32 / 2.0).floor() as i32;
-    let left = pad_x + index as i32 * (btn_w + gap);
-    RECT {
-        left,
-        top: pad_y,
-        right: left + btn_w,
-        bottom: pad_y + btn_h,
-    }
-}
-
-fn toolbar_hit(hwnd: HWND, x: i32, y: i32) -> Option<ToolButton> {
-    let mut rc = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut rc) }.ok()?;
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-    let scale = with_state(|s| s.scale).unwrap_or(1.0);
-    for (i, button) in TOOLBAR_BUTTONS.iter().enumerate() {
-        let rect = toolbar_button_rect(i, w, h, scale);
-        if point_in_rect(x, y, &rect) {
-            return Some(*button);
-        }
-    }
-    None
-}
-
-/// Applies the overlay's input mode: the Select tool makes the overlay
-/// click-through so the desktop underneath can be used normally.
-fn apply_tool_mode() {
-    let Some((overlay, tool)) = with_state(|s| (s.overlay, s.tool)) else {
-        return;
-    };
-    if overlay == 0 {
-        return;
-    }
-    let hwnd = HWND(overlay as *mut c_void);
-    unsafe {
-        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let next = if tool == ToolKind::Select {
-            current | WS_EX_TRANSPARENT.0 as isize
-        } else {
-            current & !(WS_EX_TRANSPARENT.0 as isize)
-        };
-        if next != current {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-        }
-        if tool != ToolKind::Select {
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
-}
-
-fn select_tool(tool: ToolKind) {
-    with_state(|s| {
-        s.tool = tool;
-        s.drawing = false;
-        s.erasing = false;
-        s.erase_last = None;
-    });
-    if tool == ToolKind::Select {
-        let _ = unsafe { ReleaseCapture() };
-    }
-    close_popup();
-    apply_tool_mode();
-    invalidate_toolbar();
-}
-
-fn execute_toolbar(button: ToolButton) {
-    match button {
-        ToolButton::Select => {
-            select_tool(ToolKind::Select);
-        }
-        ToolButton::Pen => {
-            let (tool, popup) =
-                with_state(|s| (s.tool, s.popup_kind)).unwrap_or((ToolKind::Pen, PopupKind::None));
-            if tool != ToolKind::Pen {
-                select_tool(ToolKind::Pen);
-            } else if popup == PopupKind::Palette {
-                close_popup();
-            } else {
-                open_popup(PopupKind::Palette);
-            }
-        }
-        ToolButton::Eraser => {
-            let (tool, popup) =
-                with_state(|s| (s.tool, s.popup_kind)).unwrap_or((ToolKind::Pen, PopupKind::None));
-            if tool != ToolKind::Eraser {
-                select_tool(ToolKind::Eraser);
-            } else if popup == PopupKind::ClearSwipe {
-                close_popup();
-            } else {
-                open_popup(PopupKind::ClearSwipe);
-            }
-        }
-        ToolButton::Undo => {
-            close_popup();
-            with_state(|s| {
-                s.strokes.pop();
-            });
-            let overlay = with_state(|s| s.overlay).unwrap_or(0);
-            if overlay != 0 {
-                redraw_all(HWND(overlay as *mut c_void));
-            }
-        }
-        ToolButton::Save => {
-            close_popup();
-            match save_annotation() {
-                Ok(_path) => {
-                    let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
-                }
-                Err(_err) => {}
-            }
-        }
-        ToolButton::Exit => {
-            stop_annotation();
-        }
-    }
-}
-
-unsafe extern "system" fn toolbar_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            unsafe { paint_toolbar(hwnd) };
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = lparam_xy(lparam);
-            let hit = toolbar_hit(hwnd, x, y);
-            let changed = with_state(|s| {
-                if s.hover != hit {
-                    s.hover = hit;
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-            if changed {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-            }
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = unsafe { TrackMouseEvent(&mut tme) };
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE_MSG => {
-            let changed = with_state(|s| {
-                let had = s.hover.is_some();
-                s.hover = None;
-                had
-            })
-            .unwrap_or(false);
-            if changed {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = lparam_xy(lparam);
-            if let Some(hit) = toolbar_hit(hwnd, x, y) {
-                with_state(|s| s.pressed = Some(hit));
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-            } else {
-                close_popup();
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = lparam_xy(lparam);
-            let pressed = with_state(|s| s.pressed.take()).flatten();
-            if let Some(pressed) = pressed
-                && toolbar_hit(hwnd, x, y) == Some(pressed)
-            {
-                execute_toolbar(pressed);
-            }
-            unsafe {
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            }
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            with_state(|s| s.pressed = None);
-            LRESULT(0)
-        }
-        WM_KEYDOWN => {
-            if wparam.0 == VK_ESCAPE.0 as usize {
-                stop_annotation();
-            }
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            stop_annotation();
-            LRESULT(0)
-        }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
-struct ToolbarSnapshot {
-    scale: f32,
-    tool: ToolKind,
-    popup: PopupKind,
-    hover: Option<ToolButton>,
-    pressed: Option<ToolButton>,
-}
-
-unsafe fn paint_toolbar(hwnd: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    if hdc.0.is_null() {
-        return;
-    }
-
-    let mut rc = RECT::default();
-    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
-        unsafe {
-            let _ = EndPaint(hwnd, &ps);
-        }
-        return;
-    }
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-
-    let snapshot = with_state(|s| ToolbarSnapshot {
-        scale: s.scale,
-        tool: s.tool,
-        popup: s.popup_kind,
-        hover: s.hover,
-        pressed: s.pressed,
-    });
-    let Some(snap) = snapshot else {
-        unsafe {
-            let _ = EndPaint(hwnd, &ps);
-        }
-        return;
-    };
-
-    unsafe {
-        let bg = CreateSolidBrush(gdi_util::colorref(BG_ELEVATED));
-        FillRect(hdc, &rc, bg);
-        let _ = DeleteObject(HGDIOBJ(bg.0));
-
-        let dp = |v: f32| (v * snap.scale).round() as i32;
-        let radius = dp(14.0);
-
-        for (i, button) in TOOLBAR_BUTTONS.iter().enumerate() {
-            let rect = toolbar_button_rect(i, w, h, snap.scale);
-            let active = match button {
-                ToolButton::Select => snap.tool == ToolKind::Select,
-                ToolButton::Pen => snap.tool == ToolKind::Pen,
-                ToolButton::Eraser => snap.tool == ToolKind::Eraser,
-                _ => false,
-            };
-            let popup_open = match button {
-                ToolButton::Pen => snap.popup == PopupKind::Palette,
-                ToolButton::Eraser => snap.popup == PopupKind::ClearSwipe,
-                _ => false,
-            };
-            let hovered = snap.hover == Some(*button);
-            let pressed = snap.pressed == Some(*button);
-
-            let (fill, border, icon_color) = if *button == ToolButton::Exit && hovered {
-                (CARD_ACTIVE, DANGER, DANGER)
-            } else if pressed {
-                (CARD_ACTIVE, ACCENT, TEXT)
-            } else if active || popup_open {
-                (ACCENT_SOFT, ACCENT, ACCENT)
-            } else if hovered {
-                (CARD_HOVER, BORDER, TEXT)
-            } else {
-                (CARD, BORDER, MUTED)
-            };
-            fill_round_rect(hdc, rect, radius, fill, Some(border));
-
-            // Icon on top, label underneath (same layout as the sidebar tiles).
-            let icon_size = dp(22.0);
-            let gap = dp(2.0);
-            let text_h = dp(14.0);
-            let content_h = icon_size + gap + text_h;
-            let top = rect.top + ((rect.bottom - rect.top - content_h).max(0)) / 2;
-            let icon_center = ((rect.left + rect.right) / 2, top + icon_size / 2);
-            draw_glyph(
-                hdc,
-                button.glyph(),
-                icon_center,
-                icon_size as f32,
-                icon_color,
-            );
-            let mut text_rect = RECT {
-                left: rect.left,
-                top: top + icon_size + gap,
-                right: rect.right,
-                bottom: top + icon_size + gap + text_h,
-            };
-            draw_text(
-                hdc,
-                button.label(),
-                &mut text_rect,
-                dp(10.0),
-                if active || popup_open {
-                    FW_SEMIBOLD
-                } else {
-                    FW_REGULAR
-                },
-                icon_color,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-        }
-
-        let _ = EndPaint(hwnd, &ps);
-    }
-}
-
-// ---------- Popup window ----------
-
-fn palette_layout(w: i32, scale: f32) -> ([RECT; 5], [RECT; 3]) {
-    let dp = |v: f32| (v * scale).round() as i32;
-    let cell = dp(44.0);
-    let pad_x = (w - cell * 5) / 2;
-    let top = dp(10.0);
-    let mut swatches = [RECT::default(); 5];
-    for (i, rect) in swatches.iter_mut().enumerate() {
-        let left = pad_x + i as i32 * cell;
-        *rect = RECT {
-            left,
-            top,
-            right: left + cell,
-            bottom: top + cell,
-        };
-    }
-    let wcell = dp(48.0);
-    let wpad = (w - wcell * 3) / 2;
-    let wtop = top + cell + dp(8.0);
-    let mut widths = [RECT::default(); 3];
-    for (i, rect) in widths.iter_mut().enumerate() {
-        let left = wpad + i as i32 * wcell;
-        *rect = RECT {
-            left,
-            top: wtop,
-            right: left + wcell,
-            bottom: wtop + cell,
-        };
-    }
-    (swatches, widths)
-}
-
-fn palette_hit(hwnd: HWND, x: i32, y: i32) -> Option<PopupHit> {
-    let mut rc = RECT::default();
-    unsafe { GetClientRect(hwnd, &mut rc) }.ok()?;
-    let w = rc.right - rc.left;
-    let scale = with_state(|s| s.scale).unwrap_or(1.0);
-    let (swatches, widths) = palette_layout(w, scale);
-    for (i, rect) in swatches.iter().enumerate() {
-        if point_in_rect(x, y, rect) {
-            return Some(PopupHit::Swatch(i));
-        }
-    }
-    for (i, rect) in widths.iter().enumerate() {
-        if point_in_rect(x, y, rect) {
-            return Some(PopupHit::Width(i));
-        }
-    }
-    None
-}
-
-struct ClearLayout {
-    track: RECT,
-    knob_radius: i32,
-    knob_start: i32,
-    knob_end: i32,
-    knob_y: i32,
-}
-
-fn clear_layout(w: i32, _h: i32, scale: f32) -> ClearLayout {
-    let dp = |v: f32| (v * scale).round() as i32;
-    let track = RECT {
-        left: dp(22.0),
-        top: dp(54.0),
-        right: w - dp(22.0),
-        bottom: dp(76.0),
-    };
-    let knob_radius = dp(15.0);
-    let knob_y = (track.top + track.bottom) / 2;
-    let knob_start = track.left + knob_radius;
-    let knob_end = track.right - knob_radius;
-    ClearLayout {
-        track,
-        knob_radius,
-        knob_start,
-        knob_end,
-        knob_y,
-    }
-}
-
-fn clear_progress_for(layout: &ClearLayout, x: i32) -> f32 {
-    let travel = (layout.knob_end - layout.knob_start).max(1) as f32;
-    ((x - layout.knob_start) as f32 / travel).clamp(0.0, 1.0)
-}
-
-unsafe extern "system" fn popup_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            unsafe { paint_popup(hwnd) };
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            let (x, y) = lparam_xy(lparam);
-            let kind = with_state(|s| s.popup_kind).unwrap_or(PopupKind::None);
-            match kind {
-                PopupKind::Palette => {
-                    let hit = palette_hit(hwnd, x, y);
-                    let changed = with_state(|s| {
-                        if s.popup_hover != hit {
-                            s.popup_hover = hit;
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                    if changed {
-                        unsafe {
-                            let _ = InvalidateRect(Some(hwnd), None, false);
-                        }
-                    }
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = unsafe { TrackMouseEvent(&mut tme) };
-                }
-                PopupKind::ClearSwipe => {
-                    let dragging = with_state(|s| s.clear_dragging).unwrap_or(false);
-                    if dragging {
-                        let mut rc = RECT::default();
-                        if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
-                            let scale = with_state(|s| s.scale).unwrap_or(1.0);
-                            let layout =
-                                clear_layout(rc.right - rc.left, rc.bottom - rc.top, scale);
-                            let progress = clear_progress_for(&layout, x);
-                            with_state(|s| s.clear_progress = progress);
-                            unsafe {
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
-                        }
-                    }
-                }
-                PopupKind::None => {}
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE_MSG => {
-            let changed = with_state(|s| {
-                let had = s.popup_hover.is_some();
-                s.popup_hover = None;
-                had
-            })
-            .unwrap_or(false);
-            if changed {
-                unsafe {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = lparam_xy(lparam);
-            let kind = with_state(|s| s.popup_kind).unwrap_or(PopupKind::None);
-            match kind {
-                PopupKind::Palette => {
-                    if let Some(hit) = palette_hit(hwnd, x, y) {
-                        with_state(|s| s.popup_pressed = Some(hit));
-                        unsafe {
-                            let _ = InvalidateRect(Some(hwnd), None, false);
-                        }
-                    } else {
-                        close_popup();
-                    }
-                }
-                PopupKind::ClearSwipe => {
-                    let mut rc = RECT::default();
-                    if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
-                        let scale = with_state(|s| s.scale).unwrap_or(1.0);
-                        let layout = clear_layout(rc.right - rc.left, rc.bottom - rc.top, scale);
-                        let grab = (layout.knob_radius * 2).max(layout.knob_radius);
-                        if (x - layout.knob_start).abs() <= grab
-                            && (y - layout.knob_y).abs() <= grab
-                        {
-                            unsafe {
-                                SetCapture(hwnd);
-                            }
-                            with_state(|s| {
-                                s.clear_dragging = true;
-                                s.clear_progress = 0.0;
-                            });
-                            unsafe {
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
-                        }
-                    }
-                }
-                PopupKind::None => {}
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let (x, y) = lparam_xy(lparam);
-            let kind = with_state(|s| s.popup_kind).unwrap_or(PopupKind::None);
-            match kind {
-                PopupKind::Palette => {
-                    let pressed = with_state(|s| s.popup_pressed.take()).flatten();
-                    if let Some(pressed) = pressed
-                        && palette_hit(hwnd, x, y) == Some(pressed)
-                    {
-                        match pressed {
-                            PopupHit::Swatch(i) => {
-                                with_state(|s| s.color = SWATCHES[i]);
-                                close_popup();
-                            }
-                            PopupHit::Width(i) => {
-                                with_state(|s| s.width_dp = WIDTHS[i]);
-                                close_popup();
-                            }
-                        }
-                    } else {
-                        unsafe {
-                            let _ = InvalidateRect(Some(hwnd), None, false);
-                        }
-                    }
-                }
-                PopupKind::ClearSwipe => {
-                    let (dragging, progress) = with_state(|s| {
-                        let d = s.clear_dragging;
-                        s.clear_dragging = false;
-                        (d, s.clear_progress)
-                    })
-                    .unwrap_or((false, 0.0));
-                    if dragging {
-                        let _ = unsafe { ReleaseCapture() };
-                        if progress >= 0.9 {
-                            clear_strokes();
-                            with_state(|s| s.tool = ToolKind::Pen);
-                            close_popup();
-                            let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
-                        } else {
-                            with_state(|s| s.clear_progress = 0.0);
-                            unsafe {
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
-                        }
-                    }
-                }
-                PopupKind::None => {}
-            }
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            with_state(|s| {
-                if s.clear_dragging {
-                    s.clear_dragging = false;
-                    s.clear_progress = 0.0;
-                }
-                s.popup_pressed = None;
-            });
-            LRESULT(0)
-        }
-        WM_KEYDOWN => {
-            if wparam.0 == VK_ESCAPE.0 as usize {
-                stop_annotation();
-            }
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            close_popup();
-            LRESULT(0)
-        }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
-struct PopupSnapshot {
-    scale: f32,
-    kind: PopupKind,
-    color: Rgb,
-    width_dp: f32,
-    hover: Option<PopupHit>,
-    pressed: Option<PopupHit>,
-    clear_progress: f32,
-}
-
-unsafe fn paint_popup(hwnd: HWND) {
-    let mut ps = PAINTSTRUCT::default();
-    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    if hdc.0.is_null() {
-        return;
-    }
-    let mut rc = RECT::default();
-    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
-        unsafe {
-            let _ = EndPaint(hwnd, &ps);
-        }
-        return;
-    }
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-
-    let snapshot = with_state(|s| PopupSnapshot {
-        scale: s.scale,
-        kind: s.popup_kind,
-        color: s.color,
-        width_dp: s.width_dp,
-        hover: s.popup_hover,
-        pressed: s.popup_pressed,
-        clear_progress: s.clear_progress,
-    });
-    let Some(snap) = snapshot else {
-        unsafe {
-            let _ = EndPaint(hwnd, &ps);
-        }
-        return;
-    };
-
-    unsafe {
-        let bg = CreateSolidBrush(gdi_util::colorref(BG_ELEVATED));
-        FillRect(hdc, &rc, bg);
-        let _ = DeleteObject(HGDIOBJ(bg.0));
-
-        let dp = |v: f32| (v * snap.scale).round() as i32;
-        match snap.kind {
-            PopupKind::Palette => {
-                let (swatches, widths) = palette_layout(w, snap.scale);
-                for (i, rect) in swatches.iter().enumerate() {
-                    let selected = snap.color == SWATCHES[i];
-                    let hovered = snap.hover == Some(PopupHit::Swatch(i));
-                    let pressed = snap.pressed == Some(PopupHit::Swatch(i));
-                    let cx = (rect.left + rect.right) / 2;
-                    let cy = (rect.top + rect.bottom) / 2;
-                    let r = dp(if pressed { 10.0 } else { 11.0 });
-                    let border = if selected {
-                        ACCENT
-                    } else if hovered {
-                        TEXT
-                    } else {
-                        BORDER
-                    };
-                    fill_circle(hdc, cx, cy, r, SWATCHES[i], Some(border));
-                }
-                for (i, rect) in widths.iter().enumerate() {
-                    let selected = (snap.width_dp - WIDTHS[i]).abs() < 0.01;
-                    let hovered = snap.hover == Some(PopupHit::Width(i));
-                    let pressed = snap.pressed == Some(PopupHit::Width(i));
-                    let (fill, border) = if pressed {
-                        (CARD_ACTIVE, ACCENT)
-                    } else if selected {
-                        (ACCENT_SOFT, ACCENT)
-                    } else if hovered {
-                        (CARD_HOVER, BORDER)
-                    } else {
-                        (CARD, BORDER)
-                    };
-                    fill_round_rect(hdc, *rect, dp(10.0), fill, Some(border));
-                    let cx = (rect.left + rect.right) / 2;
-                    let cy = (rect.top + rect.bottom) / 2;
-                    let dot = dp(WIDTHS[i] / 2.0 + 0.5).max(1);
-                    let color = if selected || hovered { TEXT } else { MUTED };
-                    fill_circle(hdc, cx, cy, dot, color, None);
-                }
-            }
-            PopupKind::ClearSwipe => {
-                let mut title = RECT {
-                    left: dp(12.0),
-                    top: dp(12.0),
-                    right: w - dp(12.0),
-                    bottom: dp(36.0),
-                };
-                gdi_util::draw_text(
-                    hdc,
-                    "滑动清屏",
-                    &mut title,
-                    dp(15.0),
-                    FW_SEMIBOLD,
-                    TEXT,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                let layout = clear_layout(w, h, snap.scale);
-                fill_round_rect(
-                    hdc,
-                    layout.track,
-                    (layout.track.bottom - layout.track.top) / 2,
-                    CARD,
-                    Some(BORDER),
-                );
-                let knob_x = layout.knob_start
-                    + ((layout.knob_end - layout.knob_start) as f32 * snap.clear_progress).round()
-                        as i32;
-                if knob_x > layout.knob_start {
-                    let fill_rect = RECT {
-                        left: layout.track.left,
-                        top: layout.track.top,
-                        right: knob_x + dp(8.0),
-                        bottom: layout.track.bottom,
-                    };
-                    fill_round_rect(
-                        hdc,
-                        fill_rect,
-                        (layout.track.bottom - layout.track.top) / 2,
-                        ACCENT_SOFT,
-                        None,
-                    );
-                }
-                fill_circle(
-                    hdc,
-                    knob_x,
-                    layout.knob_y,
-                    layout.knob_radius,
-                    if snap.clear_progress > 0.0 {
-                        ACCENT
-                    } else {
-                        CARD_HOVER
-                    },
-                    Some(ACCENT),
-                );
-                let mut hint = RECT {
-                    left: dp(12.0),
-                    top: layout.track.bottom + dp(2.0),
-                    right: w - dp(12.0),
-                    bottom: h - dp(4.0),
-                };
-                gdi_util::draw_text(
-                    hdc,
-                    "向右拖动滑块清空笔迹",
-                    &mut hint,
-                    dp(11.0),
-                    FW_REGULAR,
-                    MUTED,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-            }
-            PopupKind::None => {}
-        }
-
-        let _ = EndPaint(hwnd, &ps);
     }
 }

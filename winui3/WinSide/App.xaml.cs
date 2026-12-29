@@ -26,6 +26,7 @@ public partial class App : Application
     private SidebarWindow? _sidebar;
     private EarHost? _ears;
     private TimerWindow? _timer;
+    private AnnotateToolbarWindow? _annotateToolbar;
     private DispatcherQueue? _dispatcher;
     private DispatcherTimer? _annotateWatch;
     private bool _inAnnotation;
@@ -161,7 +162,18 @@ public partial class App : Application
             FinishAnnotation();
             return;
         }
+        ShowAnnotateToolbar();
         StartAnnotateWatch();
+    }
+
+    private void ShowAnnotateToolbar()
+    {
+        _annotateToolbar ??= new AnnotateToolbarWindow();
+        _annotateToolbar.ShowFor(_annotateLeft);
+        _annotateToolbar.Activate();
+        // Hand keyboard focus back to the overlay and keep the toolbar on top of it.
+        RustCore.AnnotateFocus();
+        _annotateToolbar.RaiseAboveOverlay();
     }
 
     private void StartAnnotateWatch()
@@ -181,6 +193,7 @@ public partial class App : Application
     {
         _annotateWatch?.Stop();
         _inAnnotation = false;
+        CloseAnnotateToolbar();
         if (_wasExpandedBeforeAnnotation)
         {
             _sidebar?.ShowExpanded(_annotateLeft);
@@ -195,6 +208,19 @@ public partial class App : Application
     {
         Cleanup();
         Exit();
+    }
+
+    private void CloseAnnotateToolbar()
+    {
+        try
+        {
+            _annotateToolbar?.Shutdown();
+        }
+        catch
+        {
+            // ignore
+        }
+        _annotateToolbar = null;
     }
 
     private void Cleanup()
@@ -212,6 +238,7 @@ public partial class App : Application
             RustCore.AnnotateStop();
             _inAnnotation = false;
         }
+        CloseAnnotateToolbar();
         try
         {
             _sidebar?.Shutdown();

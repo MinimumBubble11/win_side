@@ -24,6 +24,7 @@ internal sealed class EarHost : IDisposable
     private int _dragStartTop;
     private int _width;
     private int _height;
+    private float _scale = 1f;
 
     public EarHost(ConfigStore store, Action<bool> onExpand)
     {
@@ -32,7 +33,7 @@ internal sealed class EarHost : IDisposable
         _current = this;
         EnsureClass();
         var instance = Native.GetModuleHandle(null);
-        var ex = Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST | Native.WS_EX_NOACTIVATE;
+        var ex = Native.WS_EX_TOOLWINDOW | Native.WS_EX_TOPMOST | Native.WS_EX_NOACTIVATE | Native.WS_EX_LAYERED;
         _left = Native.CreateWindowEx(ex, ClassName, "WinSideEarLeft", Native.WS_POPUP, 0, 0, 10, 10, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
         _right = Native.CreateWindowEx(ex, ClassName, "WinSideEarRight", Native.WS_POPUP, 0, 0, 10, 10, IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
     }
@@ -56,8 +57,10 @@ internal sealed class EarHost : IDisposable
     public void Update(MonitorInfo monitor, bool leftVisible, bool rightVisible)
     {
         var scale = monitor.Scale;
-        _width = Math.Max(12, (int)Math.Round(28 * scale));
-        _height = Math.Max(24, (int)Math.Round(56 * scale));
+        _scale = (float)scale;
+        // Slim capsule: 1/5 of the old 28 dp width, then +15% wider and 1/6 shorter.
+        _width = Math.Max(4, (int)Math.Round(28.0 / 5.0 * 1.15 * scale));
+        _height = Math.Max(20, (int)Math.Round(56.0 * 5.0 / 6.0 * scale));
         Place(_left, true, monitor, leftVisible);
         Place(_right, false, monitor, rightVisible);
     }
@@ -74,11 +77,11 @@ internal sealed class EarHost : IDisposable
         var centerY = work.Top + ratio * work.Height;
         var maxTop = Math.Max(work.Top, work.Bottom - _height);
         var top = Math.Clamp((int)Math.Round(centerY - _height / 2.0), work.Top, maxTop);
-        var x = left ? work.Left : work.Right - _width;
-        if (left) WindowHelper.ApplyPanelRegion(hwnd, _width, _height, Math.Min(14, _width / 2), false, true);
-        else WindowHelper.ApplyPanelRegion(hwnd, _width, _height, Math.Min(14, _width / 2), true, false);
+        // Leave a small gap instead of sitting flush against the screen edge.
+        var gap = Math.Max(2, (int)Math.Round(6 * _scale));
+        var x = left ? work.Left + gap : work.Right - _width - gap;
         WindowHelper.Position(hwnd, x, top, _width, _height, topmost: true, show: true);
-        Native.InvalidateRect(hwnd, IntPtr.Zero, false);
+        PaintEar(hwnd, left);
     }
 
     private static Native.POINT LParamPoint(IntPtr lParam)
@@ -87,29 +90,18 @@ internal sealed class EarHost : IDisposable
         return new Native.POINT { X = (short)(v & 0xFFFF), Y = (short)((v >> 16) & 0xFFFF) };
     }
 
+    /// <summary>Draws the translucent black capsule with its gray outline through the Rust core.</summary>
+    private void PaintEar(IntPtr hwnd, bool left)
+    {
+        if (_width <= 0 || _height <= 0) return;
+        RustCore.PaintEar(hwnd, _width, _height, _width / 2, 0, _scale);
+    }
+
     private void Paint(IntPtr hwnd, bool left)
     {
         var hdc = Native.BeginPaint(hwnd, out var ps);
         if (hdc == IntPtr.Zero) return;
-        Native.GetClientRect(hwnd, out var rc);
-        var bg = Gdi.CreateSolidBrush(Gdi.ColorRef(19, 30, 46));
-        Gdi.FillRect(hdc, ref rc, bg);
-        Gdi.DeleteObject(bg);
-
-        var accent = Gdi.CreateSolidBrush(Gdi.ColorRef(56, 189, 248));
-        var oldBrush = Gdi.SelectObject(hdc, accent);
-        var nullPen = Gdi.GetStockObject(8); // NULL_PEN
-        var oldPen = Gdi.SelectObject(hdc, nullPen);
-        var cx = rc.Width / 2.0;
-        var cy = rc.Height / 2.0;
-        var size = Math.Max(8.0, rc.Width * 0.34);
-        Native.POINT[] pts = left
-            ? [new Native.POINT { X = (int)(cx - size * 0.35), Y = (int)(cy - size) }, new Native.POINT { X = (int)(cx + size * 0.65), Y = (int)cy }, new Native.POINT { X = (int)(cx - size * 0.35), Y = (int)(cy + size) }]
-            : [new Native.POINT { X = (int)(cx + size * 0.35), Y = (int)(cy - size) }, new Native.POINT { X = (int)(cx - size * 0.65), Y = (int)cy }, new Native.POINT { X = (int)(cx + size * 0.35), Y = (int)(cy + size) }];
-        Gdi.Polygon(hdc, pts, pts.Length);
-        Gdi.SelectObject(hdc, oldPen);
-        Gdi.SelectObject(hdc, oldBrush);
-        Gdi.DeleteObject(accent);
+        PaintEar(hwnd, left);
         Native.EndPaint(hwnd, ref ps);
     }
 

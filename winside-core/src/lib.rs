@@ -15,11 +15,12 @@ mod gdi_util;
 mod layout;
 mod tray;
 
-use windows::Win32::Foundation::{FILETIME, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, FILETIME, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CombineRgn, CreateCompatibleDC,
-    CreateDIBSection, CreateRectRgn, CreateRoundRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GetDC, HGDIOBJ, RGBQUAD, RGN_OR, ROP_CODE, ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
+    CAPTUREBLT, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn,
+    CreateRoundRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HGDIOBJ, RGBQUAD, RGN_OR,
+    ROP_CODE, ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
@@ -32,6 +33,7 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Shell::{
     ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA, SHAppBarMessage,
 };
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::w;
 
 #[repr(C)]
@@ -351,6 +353,184 @@ pub unsafe extern "C" fn winside_set_panel_region(
     if unsafe { SetWindowRgn(hwnd, Some(rgn), true) } == 0 {
         let _ = unsafe { DeleteObject(HGDIOBJ(rgn.0)) };
         return -3;
+    }
+    0
+}
+
+// ---------- Side ear pill (layered window, anti-aliased) ----------
+
+/// Signed distance to a rounded rectangle centered at (`cx`, `cy`).
+fn round_rect_sdf(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let dx = (px - cx).abs() - (hw - r);
+    let dy = (py - cy).abs() - (hh - r);
+    let qx = dx.max(0.0);
+    let qy = dy.max(0.0);
+    (qx * qx + qy * qy).sqrt() + dx.max(dy).min(0.0) - r
+}
+
+fn distance_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 1e-6 {
+        (((px - ax) * vx + (py - ay) * vy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = px - (ax + vx * t);
+    let dy = py - (ay + vy * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn blend_px(buf: &mut [u32], idx: usize, r: f32, g: f32, b: f32, a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    let a = a.min(1.0);
+    let dst = buf[idx];
+    let da = ((dst >> 24) & 0xFF) as f32 / 255.0;
+    let dr = ((dst >> 16) & 0xFF) as f32 / 255.0;
+    let dg = ((dst >> 8) & 0xFF) as f32 / 255.0;
+    let db = (dst & 0xFF) as f32 / 255.0;
+    let inv = 1.0 - a;
+    let out_a = a + da * inv;
+    let out_r = r * a + dr * inv;
+    let out_g = g * a + dg * inv;
+    let out_b = b * a + db * inv;
+    let pack = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    buf[idx] = pack(out_b) | (pack(out_g) << 8) | (pack(out_r) << 16) | (pack(out_a) << 24);
+}
+
+fn paint_ear_pixels(buf: &mut [u32], w: i32, h: i32, radius: f32, arrow: i32, scale: f32) {
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf / 2.0;
+    let cy = hf / 2.0;
+    let hw = wf / 2.0;
+    let hh = hf / 2.0;
+    let r = radius.clamp(0.0, hw.min(hh));
+    let stroke = (1.5 * scale).max(1.0);
+    let band_center = -stroke / 2.0;
+    let band_half = stroke / 2.0;
+
+    let s = wf * 0.26;
+    let ex = wf * 0.14;
+    let thickness = (1.8 * scale).max(1.2);
+    let dir = if arrow == 2 { -1.0 } else { 1.0 };
+    let tip = (cx + dir * ex, cy);
+    let top = (cx - dir * ex, cy - s);
+    let bottom = (cx - dir * ex, cy + s);
+
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        let row = (y * w) as usize;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let idx = row + x as usize;
+            let dist = round_rect_sdf(px, py, cx, cy, hw, hh, r);
+
+            let fill_cov = (0.5 - dist).clamp(0.0, 1.0);
+            if fill_cov > 0.0 {
+                // Translucent black body.
+                blend_px(buf, idx, 0.0, 0.0, 0.0, 0.58 * fill_cov);
+            }
+            if arrow != 0 {
+                let d1 = distance_to_segment(px, py, top.0, top.1, tip.0, tip.1);
+                let d2 = distance_to_segment(px, py, bottom.0, bottom.1, tip.0, tip.1);
+                let cov = band_half_cover(thickness, d1.min(d2));
+                if cov > 0.0 {
+                    blend_px(buf, idx, 0.88, 0.90, 0.93, 0.85 * cov);
+                }
+            }
+            let band = ((dist - band_center).abs() - band_half).max(0.0);
+            let border_cov = (0.5 - band).clamp(0.0, 1.0);
+            if border_cov > 0.0 {
+                blend_px(buf, idx, 0.62, 0.65, 0.70, 0.85 * border_cov);
+            }
+        }
+    }
+}
+
+fn band_half_cover(thickness: f32, distance: f32) -> f32 {
+    (thickness / 2.0 + 0.5 - distance).clamp(0.0, 1.0)
+}
+
+/// Paints the rounded capsule "ear" into a layered window (translucent black
+/// fill, gray outline, optional chevron: 1 points right, 2 points left).
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_paint_ear(
+    hwnd: isize,
+    width: i32,
+    height: i32,
+    radius: i32,
+    arrow: i32,
+    scale: f32,
+) -> i32 {
+    if hwnd == 0 || width <= 0 || height <= 0 {
+        return -1;
+    }
+    let w = width;
+    let h = height;
+    let mut buf = vec![0u32; (w * h) as usize];
+    paint_ear_pixels(&mut buf, w, h, radius as f32, arrow, scale.max(1.0));
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return -2;
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            bmiColors: [RGBQUAD::default()],
+        };
+        let mut bits: *mut c_void = null_mut();
+        let hbmp = match CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            Ok(bitmap) => bitmap,
+            Err(_) => {
+                let _ = DeleteDC(mem_dc);
+                ReleaseDC(None, screen_dc);
+                return -3;
+            }
+        };
+        let old = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
+        std::ptr::copy_nonoverlapping(
+            buf.as_ptr() as *const u8,
+            bits as *mut u8,
+            (w * h * 4) as usize,
+        );
+        let size = SIZE { cx: w, cy: h };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            HWND(hwnd as *mut c_void),
+            Some(screen_dc),
+            None,
+            Some(&size),
+            Some(mem_dc),
+            Some(&src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
     }
     0
 }

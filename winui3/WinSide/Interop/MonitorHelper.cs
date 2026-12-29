@@ -43,6 +43,29 @@ internal static class WindowHelper
     /// <summary>Rounds the inner side of a panel through the Rust core; the edge side stays square.</summary>
     public static void ApplyPanelRegion(IntPtr hwnd, int width, int height, int radius, bool roundLeft, bool roundRight)
     {
+        const int cornerPreference = 33; // DWMWA_WINDOW_CORNER_PREFERENCE
+        const int cornerRound = 2; // DWMWCP_ROUND
+        const int cornerDoNotRound = 1; // DWMWCP_DONOTROUND
+
+        if (roundLeft && roundRight)
+        {
+            // Windows 11: let DWM draw smooth rounded corners. Clipping the window with a
+            // region as well would double-round the content with a mismatched radius and
+            // leave a hollow crescent in the corners.
+            var round = cornerRound;
+            if (Native.DwmSetWindowAttribute(hwnd, cornerPreference, ref round, sizeof(int)) == 0)
+            {
+                RustCore.SetPanelRegion(hwnd, width, height, 0, false, false);
+                return;
+            }
+        }
+        else
+        {
+            // Single-sided panels must keep a region clip; turn DWM rounding off so the
+            // content rectangle reaches the region edge. Unsupported on Windows 10.
+            var none = cornerDoNotRound;
+            Native.DwmSetWindowAttribute(hwnd, cornerPreference, ref none, sizeof(int));
+        }
         RustCore.SetPanelRegion(hwnd, width, height, radius, roundLeft, roundRight);
     }
 

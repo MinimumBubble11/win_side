@@ -6,7 +6,7 @@ namespace WinSide.Services;
 public sealed class Config
 {
     public string Edge { get; set; } = "right";
-    public string DockMode { get; set; } = "appbar";
+    public string DockMode { get; set; } = "overlay";
     public double WidthDip { get; set; } = 328.0;
     public double LeftEarY { get; set; } = 0.5;
     public double RightEarY { get; set; } = 0.5;
@@ -20,7 +20,7 @@ public sealed class Config
     public void Sanitize()
     {
         if (Edge != "left" && Edge != "right") Edge = "right";
-        if (DockMode != "appbar" && DockMode != "overlay") DockMode = "appbar";
+        if (DockMode != "appbar" && DockMode != "overlay") DockMode = "overlay";
         WidthDip = Math.Clamp(double.IsFinite(WidthDip) ? WidthDip : 328, 288, 520);
         LeftEarY = Math.Clamp(double.IsFinite(LeftEarY) ? LeftEarY : 0.5, 0.05, 0.95);
         RightEarY = Math.Clamp(double.IsFinite(RightEarY) ? RightEarY : 0.5, 0.05, 0.95);
