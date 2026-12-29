@@ -23,6 +23,10 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
+    <None Include="$(MSBuildProjectDirectory)\..\..\winside-core\target\release\winside_core.dll"
+          Link="winside_core.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Build the Rust core library and place winside_core.dll next to WinSide.exe. -->

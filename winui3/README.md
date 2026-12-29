@@ -61,9 +61,27 @@ dotnet build WinSide\WinSide.csproj -c Debug
 
 - **侧边栏/计时器窗口四周有一圈 1px 白边**：WinUI 3 的无边框窗口在系统浅色主题下仍会保留系统绘制的浅色边框，且 `SetWindowRgn` 圆角裁剪切边会露出窗口默认白色背景。修复：`App.xaml` 设置 `RequestedTheme="Dark"`；窗口创建后调用 `WindowHelper.ApplyBorderlessDarkFrame(hwnd)`（`DwmSetWindowAttribute` 开启深色框架 + 去掉 `WS_CAPTION/WS_THICKFRAME/WS_BORDER/WS_DLGFRAME` 等边框样式 + `SWP_FRAMECHANGED`）。
 - **按钮出现白色焦点框**：`App.xaml` 里覆盖了全局 `Button` 样式，设置 `UseSystemFocusVisuals=False` 与 `IsTabStop=False`（触屏界面不需要键盘焦点视觉）。
-- **窗口圆角镂空/锯齿**：之前用 `SetWindowRgn` 裁圆角，与 Windows 11 DWM 自带的圆角半径不一致，边角会露出一弯桌面。现在四角全圆的窗口（计时器、批注工具栏）在 Win11 上改用 `DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_ROUND` 由 DWM 平滑绘制并清掉窗口区域；只能单侧圆角的侧栏/小耳朵关闭 DWM 圆角（`DWMWCP_DONOTROUND`）后继续用区域裁剪，Windows 10 上自动回退为区域裁剪。
+- **窗口圆角镂空/锯齿**：之前用 `SetWindowRgn` 裁圆角，与 Windows 11 DWM 自带的圆角半径不一致，边角会露出一弯桌面。现在四角全圆的窗口（计时器、批注工具栏）在 Win11 上改用 `DWMWA_WINDOW_CORNER_PREFERENCE=DWMWCP_ROUND` 由 DWM 平滑绘制并清掉窗口区域；只能单侧圆角的侧栏关闭 DWM 圆角（`DWMWCP_DONOTROUND`）后继续用区域裁剪，Windows 10 上自动回退为区域裁剪；小耳朵改为分层窗口按像素抗锯齿绘制，不再需要裁剪区域。
+
+## 安装程序
+
+[`installer/`](../installer/) 使用 Inno Setup 6 打包自包含安装包（无需预装 .NET 或 Windows App SDK 运行时）：
+
+```powershell
+winget install JRSoftware.InnoSetup   # 首次需要安装 Inno Setup 6
+powershell -ExecutionPolicy Bypass -File installer\build.ps1   # 默认版本 0.3.0，可用 -Version 覆盖
+```
+
+脚本会先 `dotnet publish -c Release -r win-x64 --self-contained` 到 `dist\publish`（含 `WinSide.exe`、`winside_core.dll` 与 Windows App SDK 自包含文件），再编译 `installer\WinSide.iss` 生成 `dist\WinSideSetup-<版本>.exe`。
+
+安装包行为（按用户安装，无需管理员权限）：
+
+- 安装到 `%LOCALAPPDATA%\Programs\WinSide`，创建开始菜单快捷方式、“启动 WinSide”完成页选项
+- 任务页可勾选“创建桌面快捷方式”“开机自动启动 WinSide”（开机自启写入与程序内开关相同的 `HKCU\...\Run\WinSide`，卸载时自动清除）
+- 安装/卸载前通过互斥量 `Local\WinSideSingleInstance` 检测并请求关闭正在运行的 WinSide
+- 卸载时删除安装目录、开始菜单快捷方式与开机自启注册表值，保留 `%APPDATA%\WinSide` 配置与“图片\WinSide”中保存的批注
 
 ## 尚未完成（后续）
 
 - 希沃 H08EB 真机（触屏 / 125% 缩放 / Win10 1809）实测
-- 打包发布与签名流程
+- 代码签名（当前 exe 与安装包均未签名，SmartScreen 会提示未知发布者）

@@ -6,3 +6,4 @@
 /winui3/**/obj/
 /winui3/.vs/
 /winside-core/target/
+/dist/publish/
