@@ -22,6 +22,7 @@ public sealed partial class SidebarWindow : Window
     private bool _showSettings;
     private bool _syncingSliders;
     private bool _slidersReady;
+    private bool _muted;
 
     private ProgressBar? _cpuBar, _memBar, _diskBar;
     private TextBlock? _cpuText, _memText, _diskText;
@@ -167,8 +168,11 @@ public sealed partial class SidebarWindow : Window
         else
         {
             VolumeSlider.IsEnabled = false;
+            VolumeButton.IsEnabled = false;
             VolumeIcon.Opacity = 0.35;
         }
+        _muted = RustCore.GetMute() == true;
+        UpdateVolumeVisuals();
         _syncingSliders = false;
         _slidersReady = true;
     }
@@ -177,6 +181,26 @@ public sealed partial class SidebarWindow : Window
     {
         if (!_slidersReady || _syncingSliders) return;
         RustCore.SetVolume((float)(e.NewValue / 100.0));
+        if (e.NewValue > 0 && _muted)
+        {
+            _muted = false;
+            RustCore.SetMute(false);
+            UpdateVolumeVisuals();
+        }
+    }
+
+    private void OnVolumeButtonClick(object sender, RoutedEventArgs e)
+    {
+        var target = !_muted;
+        if (!RustCore.SetMute(target)) return;
+        _muted = target;
+        UpdateVolumeVisuals();
+    }
+
+    private void UpdateVolumeVisuals()
+    {
+        VolumeIcon.Glyph = _muted ? "\uE74F" : "\uE767";
+        VolumeIcon.Foreground = Theme.Brush(_muted ? Theme.Danger : Theme.Text);
     }
 
     private void ShowPage()

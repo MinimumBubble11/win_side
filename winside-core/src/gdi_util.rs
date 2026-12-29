@@ -15,6 +15,7 @@ pub const FW_SEMIBOLD: i32 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IconKind {
+    Select,
     Pen,
     Eraser,
     Undo,
@@ -209,22 +210,39 @@ pub unsafe fn draw_icon(hdc: HDC, kind: IconKind, center: (i32, i32), size_px: f
 
     unsafe {
         match kind {
-            IconKind::Pen => {
-                let pts = [
-                    p(2.2, 21.8),
-                    p(4.6, 14.0),
-                    p(15.8, 2.6),
-                    p(21.4, 8.2),
-                    p(10.2, 19.4),
+            IconKind::Select => {
+                // Mouse pointer outline, same line weight as the other icons.
+                let arrow = [
+                    p(5.6, 2.8),
+                    p(5.6, 18.6),
+                    p(9.8, 14.9),
+                    p(12.5, 20.6),
+                    p(15.3, 19.3),
+                    p(12.7, 13.8),
+                    p(18.2, 13.4),
                 ];
-                fill_polygon(hdc, &pts, color);
+                draw_polyline(hdc, &arrow, stroke(2.0), color, true);
+            }
+            IconKind::Pen => {
+                // Outlined pencil: nib, body and the nib separation line.
+                let body = [
+                    p(3.4, 20.6),
+                    p(5.3, 14.6),
+                    p(15.7, 4.2),
+                    p(19.8, 8.3),
+                    p(9.4, 18.7),
+                ];
+                draw_polyline(hdc, &body, stroke(2.0), color, true);
+                let a = p(5.3, 14.6);
+                let b = p(9.4, 18.7);
+                draw_line(hdc, a.x, a.y, b.x, b.y, stroke(2.0), color);
             }
             IconKind::Eraser => {
                 let body = [p(13.8, 4.9), p(20.1, 11.2), p(10.2, 21.1), p(3.9, 14.8)];
                 draw_polyline(hdc, &body, stroke(2.0), color, true);
                 let a = p(8.8, 9.9);
                 let b = p(15.2, 16.2);
-                draw_line(hdc, a.x, a.y, b.x, b.y, stroke(1.8), color);
+                draw_line(hdc, a.x, a.y, b.x, b.y, stroke(2.0), color);
             }
             IconKind::Undo => {
                 let arc = arc_points(12.5, 13.2, 7.2, 200.0, 345.0, 14);
@@ -245,10 +263,10 @@ pub unsafe fn draw_icon(hdc: HDC, kind: IconKind, center: (i32, i32), size_px: f
             IconKind::Close => {
                 let a = p(5.0, 5.0);
                 let b = p(19.0, 19.0);
-                draw_line(hdc, a.x, a.y, b.x, b.y, stroke(2.4), color);
+                draw_line(hdc, a.x, a.y, b.x, b.y, stroke(2.0), color);
                 let c = p(19.0, 5.0);
                 let d = p(5.0, 19.0);
-                draw_line(hdc, c.x, c.y, d.x, d.y, stroke(2.4), color);
+                draw_line(hdc, c.x, c.y, d.x, d.y, stroke(2.0), color);
             }
             IconKind::Play => {
                 let pts = [p(7.4, 4.4), p(19.6, 12.0), p(7.4, 19.6)];

@@ -14,9 +14,9 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, S
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
     BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject,
-    EndPaint, FillRect, GetDC, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, RGBQUAD, ROP_CODE,
-    ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
+    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, EndPaint,
+    FillRect, GetDC, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT, RGBQUAD, ROP_CODE, ReleaseDC,
+    SRCCOPY, SelectObject, SetWindowRgn,
 };
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,13 +25,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowRect, HWND_TOPMOST, IDC_ARROW,
-    IDC_CROSS, IsWindowVisible, LoadCursorW, MB_ICONASTERISK, RegisterClassExW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_ACTIVATE,
+    CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, MB_ICONASTERISK,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -50,13 +51,19 @@ const OVERLAY_CLASS: PCWSTR = w!("WinSideAnnotateOverlay");
 const TOOLBAR_CLASS: PCWSTR = w!("WinSideAnnotateToolbar");
 const POPUP_CLASS: PCWSTR = w!("WinSideAnnotatePopup");
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-const STROKE_ALPHA: f32 = 0.92;
+/// Ink is opaque: overlapping capsule segments then replace pixels instead of
+/// accumulating alpha, which keeps stroke joints seamless and cheap to blend.
+const STROKE_ALPHA: f32 = 1.0;
 
-const TOOLBAR_W_DP: f32 = 378.0;
-const TOOLBAR_H_DP: f32 = 64.0;
-const TOOLBAR_BTN_DP: f32 = 70.0;
-const TOOLBAR_GAP_DP: f32 = 4.0;
+const TOOLBAR_W_DP: f32 = 382.0;
+const TOOLBAR_H_DP: f32 = 76.0;
+const TOOLBAR_BTN_W_DP: f32 = 56.0;
+const TOOLBAR_BTN_H_DP: f32 = 64.0;
+const TOOLBAR_GAP_DP: f32 = 6.0;
 const TOOLBAR_MARGIN_DP: f32 = 28.0;
+
+const FLUSH_TIMER_ID: usize = 1;
+const FLUSH_INTERVAL_MS: u32 = 12;
 
 const PALETTE_W_DP: f32 = 240.0;
 const PALETTE_H_DP: f32 = 116.0;
@@ -87,6 +94,7 @@ const WIDTHS: [f32; 3] = [3.0, 6.0, 10.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolButton {
+    Select,
     Pen,
     Eraser,
     Undo,
@@ -94,7 +102,8 @@ enum ToolButton {
     Exit,
 }
 
-const TOOLBAR_BUTTONS: [ToolButton; 5] = [
+const TOOLBAR_BUTTONS: [ToolButton; 6] = [
+    ToolButton::Select,
     ToolButton::Pen,
     ToolButton::Eraser,
     ToolButton::Undo,
@@ -105,6 +114,7 @@ const TOOLBAR_BUTTONS: [ToolButton; 5] = [
 impl ToolButton {
     fn icon(self) -> IconKind {
         match self {
+            Self::Select => IconKind::Select,
             Self::Pen => IconKind::Pen,
             Self::Eraser => IconKind::Eraser,
             Self::Undo => IconKind::Undo,
@@ -115,6 +125,7 @@ impl ToolButton {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Select => "选择",
             Self::Pen => "笔",
             Self::Eraser => "橡皮",
             Self::Undo => "撤销",
@@ -126,6 +137,7 @@ impl ToolButton {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolKind {
+    Select,
     Pen,
     Eraser,
 }
@@ -182,6 +194,8 @@ struct AnnotateState {
     popup_hover: Option<PopupHit>,
     popup_pressed: Option<PopupHit>,
     toolbar_pos: (i32, i32),
+    dirty: Option<RECT>,
+    flush_scheduled: bool,
 }
 
 impl AnnotateState {
@@ -238,6 +252,8 @@ fn empty_state() -> AnnotateState {
         popup_hover: None,
         popup_pressed: None,
         toolbar_pos: (0, 0),
+        dirty: None,
+        flush_scheduled: false,
     }
 }
 
@@ -298,6 +314,8 @@ fn create_windows() -> Result<()> {
         popup_hover: None,
         popup_pressed: None,
         toolbar_pos: (0, 0),
+        dirty: None,
+        flush_scheduled: false,
     }));
 
     register_overlay_class()?;
@@ -590,6 +608,8 @@ fn start_annotation(edge: DockEdge) {
     s.popup_pressed = None;
     s.clear_progress = 0.0;
     s.clear_dragging = false;
+    s.dirty = None;
+    s.flush_scheduled = false;
 
     let toolbar_w = (TOOLBAR_W_DP * scale).round() as i32;
     let toolbar_h = (TOOLBAR_H_DP * scale).round() as i32;
@@ -638,6 +658,7 @@ fn start_annotation(edge: DockEdge) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
+    apply_tool_mode();
     push_overlay(overlay);
     info!("annotation started edge={edge:?}");
 }
@@ -652,7 +673,12 @@ fn stop_annotation() {
     if !s.active {
         return;
     }
+    let overlay = HWND(s.overlay as *mut c_void);
+    let _ = unsafe { KillTimer(Some(overlay), FLUSH_TIMER_ID) };
     s.active = false;
+    s.tool = ToolKind::Pen;
+    s.dirty = None;
+    s.flush_scheduled = false;
     s.drawing = false;
     s.erasing = false;
     s.erase_last = None;
@@ -772,7 +798,10 @@ fn close_popup() {
 
 // ---------- Overlay painting & software strokes ----------
 
-fn push_overlay(hwnd: HWND) {
+/// Copies the buffer (fully, or only `region`) into the DIB and pushes it to the
+/// layered window. `region` is in buffer coordinates, which equal screen
+/// coordinates because the overlay sits at the monitor origin.
+fn push_overlay_region(hwnd: HWND, region: Option<RECT>) {
     let Some(shared) = STATE.get() else {
         return;
     };
@@ -788,16 +817,43 @@ fn push_overlay(hwnd: HWND) {
     if bits.is_null() {
         return;
     }
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            guard.buffer.as_ptr() as *const u8,
-            bits,
-            (w * h * 4) as usize,
-        );
-    }
     let mem_dc = HDC(guard.mem_dc as *mut c_void);
     let left = guard.mon_left;
     let top = guard.mon_top;
+
+    let clamped = region.map(|r| RECT {
+        left: r.left.clamp(0, w),
+        top: r.top.clamp(0, h),
+        right: r.right.clamp(0, w),
+        bottom: r.bottom.clamp(0, h),
+    });
+    let dirty = match clamped {
+        Some(r) if r.right > r.left && r.bottom > r.top => Some(r),
+        Some(_) => return,
+        None => None,
+    };
+    unsafe {
+        match dirty {
+            None => {
+                std::ptr::copy_nonoverlapping(
+                    guard.buffer.as_ptr() as *const u8,
+                    bits,
+                    (w * h * 4) as usize,
+                );
+            }
+            Some(r) => {
+                let row_bytes = (r.right - r.left) as usize * 4;
+                for y in r.top..r.bottom {
+                    let offset = ((y * w + r.left) as usize) * 4;
+                    std::ptr::copy_nonoverlapping(
+                        guard.buffer.as_ptr().cast::<u8>().add(offset),
+                        bits.add(offset),
+                        row_bytes,
+                    );
+                }
+            }
+        }
+    }
     drop(guard);
 
     unsafe {
@@ -814,18 +870,101 @@ fn push_overlay(hwnd: HWND) {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
-        let _ = UpdateLayeredWindow(
-            hwnd,
-            Some(screen_dc),
-            Some(&dst),
-            Some(&size),
-            Some(mem_dc),
-            Some(&src),
-            COLORREF(0),
-            Some(&blend),
-            ULW_ALPHA,
-        );
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: screen_dc,
+            pptDst: &dst,
+            psize: &size,
+            hdcSrc: mem_dc,
+            pptSrc: &src,
+            crKey: COLORREF(0),
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: match dirty.as_ref() {
+                Some(r) => r as *const RECT,
+                None => std::ptr::null(),
+            },
+        };
+        let _ = UpdateLayeredWindowIndirect(hwnd, &info);
         ReleaseDC(None, screen_dc);
+    }
+}
+
+fn push_overlay(hwnd: HWND) {
+    push_overlay_region(hwnd, None);
+}
+
+/// Schedules a coalesced repaint of the accumulated dirty region.
+fn schedule_flush(hwnd: HWND) {
+    let arm = with_state(|s| {
+        if s.flush_scheduled {
+            false
+        } else {
+            s.flush_scheduled = true;
+            true
+        }
+    })
+    .unwrap_or(false);
+    if arm {
+        unsafe {
+            let _ = SetTimer(Some(hwnd), FLUSH_TIMER_ID, FLUSH_INTERVAL_MS, None);
+        }
+    }
+}
+
+fn flush_overlay(hwnd: HWND) {
+    let dirty = with_state(|s| {
+        s.flush_scheduled = false;
+        s.dirty.take()
+    })
+    .flatten();
+    unsafe {
+        let _ = KillTimer(Some(hwnd), FLUSH_TIMER_ID);
+    }
+    if let Some(region) = dirty {
+        push_overlay_region(hwnd, Some(region));
+    }
+}
+
+/// Grows the pending paint region to include `rect` (buffer coordinates).
+fn add_dirty(s: &mut AnnotateState, rect: RECT) {
+    let left = rect.left.max(0);
+    let top = rect.top.max(0);
+    let right = rect.right.min(s.width);
+    let bottom = rect.bottom.min(s.height);
+    if right <= left || bottom <= top {
+        return;
+    }
+    let next = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    s.dirty = Some(match s.dirty {
+        None => next,
+        Some(cur) => RECT {
+            left: cur.left.min(next.left),
+            top: cur.top.min(next.top),
+            right: cur.right.max(next.right),
+            bottom: cur.bottom.max(next.bottom),
+        },
+    });
+}
+
+fn eraser_bounds(x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> RECT {
+    // Removed stroke points were drawn up to their own half width (max 5 dp) wide.
+    let pad = radius * 4.0 / 3.0 + 2.0;
+    stroke_bounds(x0, y0, x1, y1, pad)
+}
+
+fn stroke_bounds(x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> RECT {
+    let pad = radius + 2.0;
+    RECT {
+        left: (x0.min(x1) - pad).floor() as i32,
+        top: (y0.min(y1) - pad).floor() as i32,
+        right: (x0.max(x1) + pad).ceil() as i32,
+        bottom: (y0.max(y1) + pad).ceil() as i32,
     }
 }
 
@@ -837,6 +976,9 @@ fn redraw_all(overlay: HWND) {
         return;
     };
     rebuild_buffer(&mut guard);
+    guard.dirty = None;
+    guard.flush_scheduled = false;
+    let _ = unsafe { KillTimer(Some(overlay), FLUSH_TIMER_ID) };
     drop(guard);
     push_overlay(overlay);
 }
@@ -861,18 +1003,12 @@ fn overlay_begin(hwnd: HWND, x: f32, y: f32) {
     });
     let w = s.width;
     let h = s.height;
-    draw_dab(
-        &mut s.buffer,
-        w,
-        h,
-        x,
-        y,
-        width_px / 2.0,
-        color,
-        STROKE_ALPHA,
-    );
+    let radius = width_px / 2.0;
+    draw_segment(&mut s.buffer, w, h, x, y, x, y, radius, color, STROKE_ALPHA);
+    let bounds = stroke_bounds(x, y, x, y, radius);
+    add_dirty(&mut s, bounds);
     drop(s);
-    push_overlay(hwnd);
+    schedule_flush(hwnd);
 }
 
 fn overlay_append(hwnd: HWND, x: f32, y: f32) {
@@ -885,6 +1021,8 @@ fn overlay_append(hwnd: HWND, x: f32, y: f32) {
     if !s.drawing {
         return;
     }
+    let w = s.width;
+    let h = s.height;
     let Some(cur) = s.current.as_mut() else {
         return;
     };
@@ -893,9 +1031,11 @@ fn overlay_append(hwnd: HWND, x: f32, y: f32) {
     };
     cur.points.push((x, y));
     let color = cur.color;
-    let width_px = cur.width_px;
-    let w = s.width;
-    let h = s.height;
+    let radius = cur.width_px / 2.0;
+    // Skip segments shorter than a quarter pixel to avoid redundant work.
+    if (x - last.0).abs() < 0.25 && (y - last.1).abs() < 0.25 {
+        return;
+    }
     draw_segment(
         &mut s.buffer,
         w,
@@ -904,12 +1044,14 @@ fn overlay_append(hwnd: HWND, x: f32, y: f32) {
         last.1,
         x,
         y,
-        width_px / 2.0,
+        radius,
         color,
         STROKE_ALPHA,
     );
+    let bounds = stroke_bounds(last.0, last.1, x, y, radius);
+    add_dirty(&mut s, bounds);
     drop(s);
-    push_overlay(hwnd);
+    schedule_flush(hwnd);
 }
 
 fn overlay_end(hwnd: HWND) {
@@ -929,7 +1071,7 @@ fn overlay_end(hwnd: HWND) {
         s.strokes.push(cur);
     }
     drop(s);
-    push_overlay(hwnd);
+    schedule_flush(hwnd);
 }
 
 fn erase_begin(hwnd: HWND, x: f32, y: f32) {
@@ -948,10 +1090,12 @@ fn erase_begin(hwnd: HWND, x: f32, y: f32) {
     let changed = erase_strokes(&mut s.strokes, x, y, radius);
     if changed {
         rebuild_buffer(&mut s);
+        let bounds = eraser_bounds(x, y, x, y, radius);
+        add_dirty(&mut s, bounds);
     }
     drop(s);
     if changed {
-        push_overlay(hwnd);
+        schedule_flush(hwnd);
     }
 }
 
@@ -980,10 +1124,12 @@ fn erase_move(hwnd: HWND, x: f32, y: f32) {
     s.erase_last = Some((x, y));
     if changed {
         rebuild_buffer(&mut s);
+        let bounds = eraser_bounds(last.0, last.1, x, y, radius);
+        add_dirty(&mut s, bounds);
     }
     drop(s);
     if changed {
-        push_overlay(hwnd);
+        schedule_flush(hwnd);
     }
 }
 
@@ -1063,7 +1209,7 @@ fn draw_stroke(buf: &mut [u32], w: i32, h: i32, stroke: &Stroke, alpha: f32) {
     }
     if stroke.points.len() == 1 {
         let (x, y) = stroke.points[0];
-        draw_dab(buf, w, h, x, y, radius, stroke.color, alpha);
+        draw_segment(buf, w, h, x, y, x, y, radius, stroke.color, alpha);
         return;
     }
     for pair in stroke.points.windows(2) {
@@ -1073,6 +1219,15 @@ fn draw_stroke(buf: &mut [u32], w: i32, h: i32, stroke: &Stroke, alpha: f32) {
     }
 }
 
+fn pack_px(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    ((b.clamp(0.0, 1.0) * 255.0).round() as u32)
+        | (((g.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
+        | (((r.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
+        | (((a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24)
+}
+
+/// Draws one capsule (thick line segment with round caps) by evaluating the
+/// distance to the segment once per pixel instead of stamping overlapping dabs.
 #[allow(clippy::too_many_arguments)]
 fn draw_segment(
     buf: &mut [u32],
@@ -1086,40 +1241,11 @@ fn draw_segment(
     color: Rgb,
     alpha: f32,
 ) {
-    let dx = x1 - x0;
-    let dy = y1 - y0;
-    let dist = (dx * dx + dy * dy).sqrt();
-    let step = (radius * 0.3).max(0.8);
-    let count = (dist / step).ceil() as i32;
-    if count <= 0 {
-        draw_dab(buf, w, h, x1, y1, radius, color, alpha);
-        return;
-    }
-    for i in 1..=count {
-        let t = i as f32 / count as f32;
-        draw_dab(buf, w, h, x0 + dx * t, y0 + dy * t, radius, color, alpha);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_dab(
-    buf: &mut [u32],
-    w: i32,
-    h: i32,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    color: Rgb,
-    alpha: f32,
-) {
-    let min_x = (cx - radius - 1.0).floor() as i32;
-    let max_x = (cx + radius + 1.0).ceil() as i32;
-    let min_y = (cy - radius - 1.0).floor() as i32;
-    let max_y = (cy + radius + 1.0).ceil() as i32;
-    let min_x = min_x.max(0);
-    let max_x = max_x.min(w - 1);
-    let min_y = min_y.max(0);
-    let max_y = max_y.min(h - 1);
+    let pad = radius + 1.0;
+    let min_x = ((x0.min(x1) - pad).floor() as i32).max(0);
+    let max_x = ((x0.max(x1) + pad).ceil() as i32).min(w - 1);
+    let min_y = ((y0.min(y1) - pad).floor() as i32).max(0);
+    let max_y = ((y0.max(y1) + pad).ceil() as i32).min(h - 1);
     if min_x > max_x || min_y > max_y {
         return;
     }
@@ -1128,38 +1254,55 @@ fn draw_dab(
     let cg = color.1 as f32 / 255.0 * alpha;
     let cb = color.2 as f32 / 255.0 * alpha;
 
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len2 = vx * vx + vy * vy;
+    let inv_len2 = if len2 > 1.0e-6 { 1.0 / len2 } else { 0.0 };
+    let reach = radius + 0.5;
+    let reach2 = reach * reach;
+
     for y in min_y..=max_y {
-        let dy = y as f32 + 0.5 - cy;
+        let py = y as f32 + 0.5;
+        let wy = py - y0;
         let row = (y * w) as usize;
         for x in min_x..=max_x {
-            let dx = x as f32 + 0.5 - cx;
-            let d = (dx * dx + dy * dy).sqrt();
-            let coverage = (radius + 0.5 - d).clamp(0.0, 1.0);
+            let px = x as f32 + 0.5;
+            let wx = px - x0;
+            let t = ((wx * vx + wy * vy) * inv_len2).clamp(0.0, 1.0);
+            let dx = wx - vx * t;
+            let dy = wy - vy * t;
+            let d2 = dx * dx + dy * dy;
+            if d2 >= reach2 {
+                continue;
+            }
+            let coverage = reach - d2.sqrt();
             if coverage <= 0.0 {
                 continue;
             }
+            let coverage = coverage.min(1.0);
             let sa = alpha * coverage;
-            let inv = 1.0 - sa;
             let src_r = cr * coverage;
             let src_g = cg * coverage;
             let src_b = cb * coverage;
 
             let idx = row + x as usize;
             let dst = buf[idx];
-            let da = ((dst >> 24) & 0xFF) as f32 / 255.0;
+            let da_byte = (dst >> 24) & 0xFF;
+            if da_byte == 0 || sa >= 1.0 {
+                buf[idx] = pack_px(src_r, src_g, src_b, sa);
+                continue;
+            }
+            let inv = 1.0 - sa;
+            let da = da_byte as f32 / 255.0;
             let dr = ((dst >> 16) & 0xFF) as f32 / 255.0;
             let dg = ((dst >> 8) & 0xFF) as f32 / 255.0;
             let db = (dst & 0xFF) as f32 / 255.0;
-
-            let oa = sa + da * inv;
-            let or = src_r + dr * inv;
-            let og = src_g + dg * inv;
-            let ob = src_b + db * inv;
-
-            buf[idx] = ((ob.clamp(0.0, 1.0) * 255.0).round() as u32)
-                | (((og.clamp(0.0, 1.0) * 255.0).round() as u32) << 8)
-                | (((or.clamp(0.0, 1.0) * 255.0).round() as u32) << 16)
-                | (((oa.clamp(0.0, 1.0) * 255.0).round() as u32) << 24);
+            buf[idx] = pack_px(
+                src_r + dr * inv,
+                src_g + dg * inv,
+                src_b + db * inv,
+                sa + da * inv,
+            );
         }
     }
 }
@@ -1407,7 +1550,13 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            if let Ok(cursor) = unsafe { LoadCursorW(None, IDC_CROSS) } {
+            let tool = with_state(|s| s.tool).unwrap_or(ToolKind::Pen);
+            let id = if tool == ToolKind::Select {
+                IDC_ARROW
+            } else {
+                IDC_CROSS
+            };
+            if let Ok(cursor) = unsafe { LoadCursorW(None, id) } {
                 unsafe {
                     SetCursor(Some(cursor));
                 }
@@ -1421,17 +1570,27 @@ unsafe extern "system" fn overlay_wnd_proc(
                 close_popup();
                 return LRESULT(0);
             }
+            let tool = with_state(|s| s.tool).unwrap_or(ToolKind::Pen);
+            if tool == ToolKind::Select {
+                return LRESULT(0);
+            }
             let (x, y) = lparam_xy(lparam);
             unsafe {
                 SetCapture(hwnd);
             }
-            let tool = with_state(|s| s.tool).unwrap_or(ToolKind::Pen);
             if tool == ToolKind::Eraser {
                 erase_begin(hwnd, x as f32, y as f32);
             } else {
                 overlay_begin(hwnd, x as f32, y as f32);
             }
             LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == FLUSH_TIMER_ID {
+                flush_overlay(hwnd);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEMOVE => {
             let (drawing, erasing) =
@@ -1482,18 +1641,19 @@ unsafe extern "system" fn overlay_wnd_proc(
 
 fn toolbar_button_rect(index: usize, w: i32, h: i32, scale: f32) -> RECT {
     let dp = |v: f32| (v * scale).round() as i32;
-    let btn = dp(TOOLBAR_BTN_DP);
+    let btn_w = dp(TOOLBAR_BTN_W_DP);
+    let btn_h = dp(TOOLBAR_BTN_H_DP);
     let gap = dp(TOOLBAR_GAP_DP);
     let count = TOOLBAR_BUTTONS.len() as i32;
-    let total = btn * count + gap * (count - 1);
+    let total = btn_w * count + gap * (count - 1);
     let pad_x = ((w - total) as f32 / 2.0).floor() as i32;
-    let pad_y = ((h - btn) as f32 / 2.0).floor() as i32;
-    let left = pad_x + index as i32 * (btn + gap);
+    let pad_y = ((h - btn_h) as f32 / 2.0).floor() as i32;
+    let left = pad_x + index as i32 * (btn_w + gap);
     RECT {
         left,
         top: pad_y,
-        right: left + btn,
-        bottom: pad_y + btn,
+        right: left + btn_w,
+        bottom: pad_y + btn_h,
     }
 }
 
@@ -1512,14 +1672,57 @@ fn toolbar_hit(hwnd: HWND, x: i32, y: i32) -> Option<ToolButton> {
     None
 }
 
+/// Applies the overlay's input mode: the Select tool makes the overlay
+/// click-through so the desktop underneath can be used normally.
+fn apply_tool_mode() {
+    let Some((overlay, tool)) = with_state(|s| (s.overlay, s.tool)) else {
+        return;
+    };
+    if overlay == 0 {
+        return;
+    }
+    let hwnd = HWND(overlay as *mut c_void);
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if tool == ToolKind::Select {
+            current | WS_EX_TRANSPARENT.0 as isize
+        } else {
+            current & !(WS_EX_TRANSPARENT.0 as isize)
+        };
+        if next != current {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        if tool != ToolKind::Select {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+fn select_tool(tool: ToolKind) {
+    with_state(|s| {
+        s.tool = tool;
+        s.drawing = false;
+        s.erasing = false;
+        s.erase_last = None;
+    });
+    if tool == ToolKind::Select {
+        let _ = unsafe { ReleaseCapture() };
+    }
+    close_popup();
+    apply_tool_mode();
+    invalidate_toolbar();
+}
+
 fn execute_toolbar(button: ToolButton) {
     match button {
+        ToolButton::Select => {
+            select_tool(ToolKind::Select);
+        }
         ToolButton::Pen => {
             let (tool, popup) =
                 with_state(|s| (s.tool, s.popup_kind)).unwrap_or((ToolKind::Pen, PopupKind::None));
             if tool != ToolKind::Pen {
-                with_state(|s| s.tool = ToolKind::Pen);
-                close_popup();
+                select_tool(ToolKind::Pen);
             } else if popup == PopupKind::Palette {
                 close_popup();
             } else {
@@ -1530,8 +1733,7 @@ fn execute_toolbar(button: ToolButton) {
             let (tool, popup) =
                 with_state(|s| (s.tool, s.popup_kind)).unwrap_or((ToolKind::Pen, PopupKind::None));
             if tool != ToolKind::Eraser {
-                with_state(|s| s.tool = ToolKind::Eraser);
-                close_popup();
+                select_tool(ToolKind::Eraser);
             } else if popup == PopupKind::ClearSwipe {
                 close_popup();
             } else {
@@ -1539,6 +1741,7 @@ fn execute_toolbar(button: ToolButton) {
             }
         }
         ToolButton::Undo => {
+            close_popup();
             with_state(|s| {
                 s.strokes.pop();
             });
@@ -1547,12 +1750,15 @@ fn execute_toolbar(button: ToolButton) {
                 redraw_all(HWND(overlay as *mut c_void));
             }
         }
-        ToolButton::Save => match save_annotation() {
-            Ok(_path) => {
-                let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+        ToolButton::Save => {
+            close_popup();
+            match save_annotation() {
+                Ok(_path) => {
+                    let _ = unsafe { MessageBeep(MB_ICONASTERISK) };
+                }
+                Err(_err) => {}
             }
-            Err(_err) => {}
-        },
+        }
         ToolButton::Exit => {
             stop_annotation();
         }
@@ -1704,6 +1910,7 @@ unsafe fn paint_toolbar(hwnd: HWND) {
         for (i, button) in TOOLBAR_BUTTONS.iter().enumerate() {
             let rect = toolbar_button_rect(i, w, h, snap.scale);
             let active = match button {
+                ToolButton::Select => snap.tool == ToolKind::Select,
                 ToolButton::Pen => snap.tool == ToolKind::Pen,
                 ToolButton::Eraser => snap.tool == ToolKind::Eraser,
                 _ => false,
@@ -1729,33 +1936,38 @@ unsafe fn paint_toolbar(hwnd: HWND) {
             };
             fill_round_rect(hdc, rect, radius, fill, Some(border));
 
-            let font = dp(15.0);
-            let label = button.label();
-            let text_w = label.chars().count() as i32 * font;
-            let icon_w = dp(20.0);
-            let gap = dp(5.0);
-            let content_w = icon_w + gap + text_w;
-            let start_x = rect.left + (rect.right - rect.left - content_w) / 2;
-            let icon_center = (start_x + icon_w / 2, (rect.top + rect.bottom) / 2);
-            draw_icon(hdc, button.icon(), icon_center, icon_w as f32, icon_color);
+            // Icon on top, label underneath (same layout as the sidebar tiles).
+            let icon_size = dp(22.0);
+            let gap = dp(4.0);
+            let text_h = dp(16.0);
+            let content_h = icon_size + gap + text_h;
+            let top = rect.top + ((rect.bottom - rect.top - content_h).max(0)) / 2;
+            let icon_center = ((rect.left + rect.right) / 2, top + icon_size / 2);
+            draw_icon(
+                hdc,
+                button.icon(),
+                icon_center,
+                icon_size as f32,
+                icon_color,
+            );
             let mut text_rect = RECT {
-                left: start_x + icon_w + gap,
-                top: rect.top,
-                right: rect.right - dp(2.0),
-                bottom: rect.bottom,
+                left: rect.left,
+                top: top + icon_size + gap,
+                right: rect.right,
+                bottom: top + icon_size + gap + text_h,
             };
             draw_text(
                 hdc,
-                label,
+                button.label(),
                 &mut text_rect,
-                font,
+                dp(12.0),
                 if active || popup_open {
                     FW_SEMIBOLD
                 } else {
                     FW_REGULAR
                 },
                 icon_color,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
 

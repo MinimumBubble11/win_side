@@ -23,6 +23,8 @@ void winside_appbar_remove(intptr_t hwnd);
 int32_t winside_set_panel_region(intptr_t hwnd, int32_t width, int32_t height, int32_t radius, int32_t round_left, int32_t round_right);
 int32_t winside_get_volume(float* out);
 int32_t winside_set_volume(float level);
+int32_t winside_get_mute(void);
+int32_t winside_set_mute(int32_t mute);
 
 typedef void (*WinSideTrayCallback)(int32_t command);
 int32_t winside_tray_init(WinSideTrayCallback callback);

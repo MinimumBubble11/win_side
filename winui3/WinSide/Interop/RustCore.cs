@@ -44,6 +44,12 @@ internal static class RustCore
     private static extern int winside_set_volume(float level);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_get_mute();
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_set_mute(int mute);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_annotate_start(int edge);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -160,6 +166,31 @@ internal static class RustCore
         try
         {
             return winside_set_volume(level) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool? GetMute()
+    {
+        try
+        {
+            var rc = winside_get_mute();
+            return rc is 0 or 1 ? rc == 1 : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool SetMute(bool mute)
+    {
+        try
+        {
+            return winside_set_mute(mute ? 1 : 0) == 0;
         }
         catch
         {

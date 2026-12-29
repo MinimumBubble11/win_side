@@ -410,6 +410,36 @@ pub extern "C" fn winside_set_volume(level: f32) -> i32 {
     }
 }
 
+/// Returns 1 when the default playback device is muted, 0 when not, negative on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_get_mute() -> i32 {
+    let Some(volume) = endpoint_volume() else {
+        return -2;
+    };
+    match unsafe { volume.GetMute() } {
+        Ok(muted) => {
+            if muted.as_bool() {
+                1
+            } else {
+                0
+            }
+        }
+        Err(_) => -3,
+    }
+}
+
+/// Mutes (`mute != 0`) or unmutes the default playback device. Returns 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn winside_set_mute(mute: i32) -> i32 {
+    let Some(volume) = endpoint_volume() else {
+        return -2;
+    };
+    match unsafe { volume.SetMute(mute != 0, std::ptr::null()) } {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +480,7 @@ mod tests {
         assert!(rc <= 0);
         assert_eq!(unsafe { winside_get_volume(null_mut()) }, -1);
         assert_eq!(winside_set_volume(f32::NAN), -1);
+        assert!(winside_get_mute() <= 1);
     }
 
     #[test]

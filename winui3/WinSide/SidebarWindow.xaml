@@ -54,8 +54,12 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="16"
-                              Foreground="{StaticResource AppTextBrush}" VerticalAlignment="Center" />
+                    <Button x:Name="VolumeButton" Click="OnVolumeButtonClick" Width="32" Height="32" Padding="0"
+                            Background="Transparent" BorderThickness="0" CornerRadius="10"
+                            VerticalAlignment="Center" ToolTipService.ToolTip="静音 / 取消静音">
+                        <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="16"
+                                  Foreground="{StaticResource AppTextBrush}" />
+                    </Button>
                     <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="1"
                             Value="50" ValueChanged="OnVolumeChanged" VerticalAlignment="Center" />
                 </Grid>
