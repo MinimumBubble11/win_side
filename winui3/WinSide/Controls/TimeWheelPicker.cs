@@ -20,6 +20,7 @@ public sealed class TimeWheelPicker : Grid
     {
         public required Grid Root;
         public required Canvas Canvas;
+        public required Border Highlight;
         public required TextBlock[] Labels;
         public int Value;
         public int Modulus;
@@ -34,9 +35,13 @@ public sealed class TimeWheelPicker : Grid
         public uint PointerId;
     }
 
+    private const double CompactCenterFontSize = 42;
+
     private readonly Column[] _columns = new Column[3];
     private readonly DispatcherTimer _animTimer;
     private bool _locked;
+    private bool _compact;
+    private Windows.UI.Color _centerColor = Theme.Text;
 
     public event EventHandler? SelectionChanged;
 
@@ -66,19 +71,20 @@ public sealed class TimeWheelPicker : Grid
                 Canvas = new Canvas { Width = ColumnWidth, Height = RowHeight * VisibleRows },
                 Labels = new TextBlock[5],
                 Modulus = mods[i],
+                Highlight = new Border
+                {
+                    Width = ColumnWidth - 4,
+                    Height = RowHeight - 4,
+                    CornerRadius = new CornerRadius(10),
+                    Background = Theme.Brush(Theme.Card),
+                    BorderBrush = Theme.Brush(Theme.Border),
+                    BorderThickness = new Thickness(1),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsHitTestVisible = false,
+                },
             };
-            var highlight = new Border
-            {
-                Width = ColumnWidth - 4,
-                Height = RowHeight - 4,
-                CornerRadius = new CornerRadius(10),
-                Background = Theme.Brush(Theme.Card),
-                BorderBrush = Theme.Brush(Theme.Border),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsHitTestVisible = false,
-            };
+            var highlight = col.Highlight;
             for (var o = 0; o < 5; o++)
             {
                 var tb = new TextBlock
@@ -111,32 +117,27 @@ public sealed class TimeWheelPicker : Grid
         RefreshAll();
     }
 
-    public bool IsLocked
-    {
-        get => _locked;
-        set
-        {
-            if (_locked == value) return;
-            _locked = value;
-            RefreshAll();
-        }
-    }
-
     public int Hours { get => _columns[0].Value; set { _columns[0].Value = Wrap(value, 100); RefreshColumn(0); } }
     public int Minutes { get => _columns[1].Value; set { _columns[1].Value = Wrap(value, 60); RefreshColumn(1); } }
     public int Seconds { get => _columns[2].Value; set { _columns[2].Value = Wrap(value, 60); RefreshColumn(2); } }
 
     public TimeSpan Selection => new(Hours, Minutes, Seconds);
 
-    public void SetDisplay(int h, int m, int s, bool locked)
+    /// <summary>
+    /// Shows the given values. In compact mode only the current values stay visible
+    /// (enlarged), used once the timer is running/paused/finished.
+    /// </summary>
+    public void SetDisplay(int h, int m, int s, bool compact, Windows.UI.Color? centerColor = null)
     {
-        var lockChanged = _locked != locked;
-        _locked = locked;
+        var modeChanged = _locked != compact || _compact != compact || (_centerColor != (centerColor ?? Theme.Text));
+        _locked = compact;
+        _compact = compact;
+        _centerColor = centerColor ?? Theme.Text;
         var changed = Hours != Wrap(h, 100) || Minutes != Wrap(m, 60) || Seconds != Wrap(s, 60);
         _columns[0].Value = Wrap(h, 100);
         _columns[1].Value = Wrap(m, 60);
         _columns[2].Value = Wrap(s, 60);
-        if (changed || lockChanged) RefreshAll();
+        if (changed || modeChanged) RefreshAll();
     }
 
     public void SetSelection(int h, int m, int s)
@@ -273,19 +274,26 @@ public sealed class TimeWheelPicker : Grid
     {
         var col = _columns[index];
         var centerY = RowHeight * VisibleRows / 2.0;
+        col.Highlight.Visibility = _compact ? Visibility.Collapsed : Visibility.Visible;
         for (var i = 0; i < 5; i++)
         {
             var o = i - 2;
             var tb = col.Labels[i];
             var value = Wrap(col.Value + o, col.Modulus);
             tb.Text = value.ToString("00");
+            if (_compact && o != 0)
+            {
+                tb.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            tb.Visibility = Visibility.Visible;
             double fontSize;
             Windows.UI.Color color;
             Windows.UI.Text.FontWeight weight;
             if (o == 0)
             {
-                fontSize = 30;
-                color = _locked ? Theme.Accent : Theme.Text;
+                fontSize = _compact ? CompactCenterFontSize : 30;
+                color = _compact ? _centerColor : Theme.Text;
                 weight = Microsoft.UI.Text.FontWeights.SemiBold;
             }
             else if (Math.Abs(o) == 1)
@@ -297,7 +305,7 @@ public sealed class TimeWheelPicker : Grid
             else
             {
                 fontSize = 15;
-                color = Windows.UI.Color.FromArgb(255, 64, 80, 102);
+                color = Windows.UI.Color.FromArgb(255, 86, 104, 138);
                 weight = Microsoft.UI.Text.FontWeights.Normal;
             }
             tb.FontSize = fontSize;

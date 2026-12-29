@@ -1,4 +1,4 @@
-﻿//! C ABI core library used by the WinUI 3 front-end (`WinSide.exe`).
+//! C ABI core library used by the WinUI 3 front-end (`WinSide.exe`).
 //!
 //! Phase A scope: system metrics, screen capture, AppBar reservation and
 //! rounded window regions. All functions are `extern "C"` and avoid panics
@@ -10,19 +10,25 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::{Mutex, OnceLock};
 
+use windows::core::w;
 use windows::Win32::Foundation::{FILETIME, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CombineRgn, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, CreateRoundRectRgn,
-    DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BI_RGB, BITMAPINFO,
-    BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HGDIOBJ, RGN_OR, ROP_CODE, RGBQUAD, SRCCOPY,
+    DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetWindowRgn, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HGDIOBJ, RGBQUAD, RGN_OR, ROP_CODE,
+    SRCCOPY,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
-use windows::core::w;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -202,16 +208,16 @@ pub unsafe extern "C" fn winside_capture_screen(
         bmiColors: [RGBQUAD::default()],
     };
     let mut bits: *mut c_void = null_mut();
-    let hbmp =
-        match unsafe { CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
-        {
-            Ok(bitmap) => bitmap,
-            Err(_) => {
-                let _ = unsafe { DeleteDC(mem_dc) };
-                unsafe { ReleaseDC(None, screen_dc) };
-                return -4;
-            }
-        };
+    let hbmp = match unsafe {
+        CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+    } {
+        Ok(bitmap) => bitmap,
+        Err(_) => {
+            let _ = unsafe { DeleteDC(mem_dc) };
+            unsafe { ReleaseDC(None, screen_dc) };
+            return -4;
+        }
+    };
     let old = unsafe { SelectObject(mem_dc, HGDIOBJ(hbmp.0)) };
     let rop = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
     let blt = unsafe { BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), x, y, rop) };
@@ -349,6 +355,61 @@ pub unsafe extern "C" fn winside_set_panel_region(
     0
 }
 
+// ---------- Audio volume (Core Audio) ----------
+
+fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        device
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+    }
+}
+
+fn clamp_volume(level: f32) -> f32 {
+    level.clamp(0.0, 1.0)
+}
+
+/// Reads the default playback volume into `out` as 0.0..1.0. Returns 0 on success.
+///
+/// # Safety
+/// `out` must be a valid writable pointer to `f32` (or null).
+#[no_mangle]
+pub unsafe extern "C" fn winside_get_volume(out: *mut f32) -> i32 {
+    if out.is_null() {
+        return -1;
+    }
+    let Some(volume) = endpoint_volume() else {
+        return -2;
+    };
+    match unsafe { volume.GetMasterVolumeLevelScalar() } {
+        Ok(level) => {
+            unsafe { *out = level };
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+/// Sets the default playback volume from a 0.0..1.0 level. Returns 0 on success.
+#[no_mangle]
+pub extern "C" fn winside_set_volume(level: f32) -> i32 {
+    if !level.is_finite() {
+        return -1;
+    }
+    let Some(volume) = endpoint_volume() else {
+        return -2;
+    };
+    let clamped = clamp_volume(level);
+    match unsafe { volume.SetMasterVolumeLevelScalar(clamped, std::ptr::null()) } {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,7 +437,19 @@ mod tests {
         let mut buf = vec![0u8; 32 * 32 * 4];
         let rc = unsafe { winside_capture_screen(0, 0, 32, 32, buf.as_mut_ptr(), buf.len()) };
         assert_eq!(rc, 0);
-        assert_eq!(unsafe { winside_capture_screen(0, 0, 32, 32, null_mut(), 0) }, -1);
+        assert_eq!(
+            unsafe { winside_capture_screen(0, 0, 32, 32, null_mut(), 0) },
+            -1
+        );
+    }
+
+    #[test]
+    fn volume_reads_are_safe() {
+        let mut volume = -1.0f32;
+        let rc = unsafe { winside_get_volume(&mut volume) };
+        assert!(rc <= 0);
+        assert_eq!(unsafe { winside_get_volume(null_mut()) }, -1);
+        assert_eq!(winside_set_volume(f32::NAN), -1);
     }
 
     #[test]
@@ -394,4 +467,3 @@ mod tests {
         assert!((cpu_percent_between(prev, cur) - 75.0).abs() < 0.01);
     }
 }
-

@@ -212,17 +212,17 @@ public sealed partial class TimerWindow : Window
         {
             case TimerPhase.Picker:
             {
-                _picker.IsLocked = false;
                 var zero = _picker.Selection == TimeSpan.Zero;
                 ModeLabel.Text = zero ? "正计时" : "倒计时";
                 ModeLabel.Foreground = Theme.Brush(Theme.Muted);
+                _picker.SetDisplay(_picker.Hours, _picker.Minutes, _picker.Seconds, compact: false, Theme.Text);
                 break;
             }
             case TimerPhase.Finished:
             {
                 ModeLabel.Text = "时间到！";
                 ModeLabel.Foreground = Theme.Brush(Theme.Danger);
-                _picker.SetDisplay(0, 0, 0, true);
+                _picker.SetDisplay(0, 0, 0, compact: true, Theme.Danger);
                 break;
             }
             default:
@@ -242,7 +242,8 @@ public sealed partial class TimerWindow : Window
                 var h = totalSeconds / 3600;
                 var m = totalSeconds / 60 % 60;
                 var s = totalSeconds % 60;
-                _picker.SetDisplay(h, m, s, true);
+                var color = _phase == TimerPhase.Running ? Theme.Accent : Theme.Text;
+                _picker.SetDisplay(h, m, s, compact: true, color);
                 break;
             }
         }

@@ -1,6 +1,7 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using WinSide.Interop;
 using WinSide.Services;
@@ -13,12 +14,14 @@ public sealed partial class SidebarWindow : Window
     private readonly ConfigStore _store;
     private readonly SystemMonitor _monitor = new();
     private readonly AppBarInterop _appbar;
-    private readonly DispatcherTimer _metricsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromSeconds(1) };
 
     private IntPtr _hwnd;
     private AppWindow? _appWindow;
     private bool _expanded;
     private bool _showSettings;
+    private bool _syncingSliders;
+    private bool _slidersReady;
 
     private ProgressBar? _cpuBar, _memBar, _diskBar;
     private TextBlock? _cpuText, _memText, _diskText;
@@ -35,15 +38,16 @@ public sealed partial class SidebarWindow : Window
         Title = "WinSide";
         ConfigureWindow();
         _appbar = new AppBarInterop(_hwnd);
-        foreach (var tab in new[] { ToolsTab, SettingsTab })
-        {
-            tab.HorizontalAlignment = HorizontalAlignment.Stretch;
-            tab.HorizontalContentAlignment = HorizontalAlignment.Center;
-        }
         ShowPage();
-        UpdateTabVisuals();
-        _metricsTimer.Tick += (_, _) => UpdateMetrics();
-        _metricsTimer.Start();
+        UpdateHeader();
+        InitSliders();
+        UpdateClock();
+        _tick.Tick += (_, _) =>
+        {
+            UpdateClock();
+            UpdateMetrics();
+        };
+        _tick.Start();
         UpdateMetrics();
     }
 
@@ -122,33 +126,49 @@ public sealed partial class SidebarWindow : Window
 
     private void OnCollapseClick(object sender, RoutedEventArgs e) => Collapse();
 
-    private void OnToolsTabClick(object sender, RoutedEventArgs e)
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
-        _showSettings = false;
-        UpdateTabVisuals();
+        _showSettings = !_showSettings;
+        UpdateHeader();
         ShowPage();
     }
 
-    private void OnSettingsTabClick(object sender, RoutedEventArgs e)
+    private void UpdateHeader()
     {
-        _showSettings = true;
-        UpdateTabVisuals();
-        ShowPage();
+        SettingsLabel.Text = _showSettings ? "返回" : "设置";
+        SettingsIcon.Glyph = _showSettings ? "\uE72B" : "\uE713";
+        DockPanel.Visibility = _showSettings ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void UpdateTabVisuals()
+    private void UpdateClock()
     {
-        void Style(Button b, bool selected)
+        var now = DateTime.Now;
+        ClockText.Text = now.ToString("HH:mm");
+        string[] weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+        DateText.Text = $"{now:MM-dd} 星期{weekdays[(int)now.DayOfWeek]}";
+    }
+
+    private void InitSliders()
+    {
+        _syncingSliders = true;
+        var volume = RustCore.GetVolume();
+        if (volume is { } v)
         {
-            b.Background = new SolidColorBrush(selected ? Theme.Accent : Theme.Card);
-            b.BorderBrush = new SolidColorBrush(selected ? Theme.Accent : Theme.Border);
-            if (b.Content is TextBlock tb)
-            {
-                tb.Foreground = new SolidColorBrush(selected ? Theme.Bg : Theme.Text);
-            }
+            VolumeSlider.Value = Math.Round(Math.Clamp(v, 0f, 1f) * 100);
         }
-        Style(ToolsTab, !_showSettings);
-        Style(SettingsTab, _showSettings);
+        else
+        {
+            VolumeSlider.IsEnabled = false;
+            VolumeIcon.Opacity = 0.35;
+        }
+        _syncingSliders = false;
+        _slidersReady = true;
+    }
+
+    private void OnVolumeChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (!_slidersReady || _syncingSliders) return;
+        RustCore.SetVolume((float)(e.NewValue / 100.0));
     }
 
     private void ShowPage()
@@ -161,48 +181,71 @@ public sealed partial class SidebarWindow : Window
 
     private static (Border Card, StackPanel Body) MakeCard(string title)
     {
-        var body = new StackPanel { Spacing = 6 };
+        var body = new StackPanel { Spacing = 4 };
         body.Children.Add(new TextBlock
         {
             Text = title,
-            FontSize = 15,
+            FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = Theme.Brush(Theme.Muted),
+            Margin = new Thickness(4, 0, 0, 2),
         });
         var card = new Border
         {
             Background = Theme.Brush(Theme.Card),
-            BorderBrush = Theme.Brush(Theme.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(10, 12, 10, 10),
             Child = body,
         };
         return (card, body);
     }
 
-    private static Button MakeTile(string glyph, string label, RoutedEventHandler click)
+    private static Grid NewTileGrid(int rows)
     {
-        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 19, Foreground = Theme.Brush(Theme.Accent) });
-        content.Children.Add(new TextBlock
+        var grid = new Grid { ColumnSpacing = 4, RowSpacing = 4 };
+        for (var c = 0; c < 4; c++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+        for (var r = 0; r < rows; r++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        }
+        return grid;
+    }
+
+    /// <summary>Seewo-style vertical tile: rounded square icon with the label below.</summary>
+    private static Button MakeGridTile(string glyph, string label, RoutedEventHandler click)
+    {
+        var iconBox = new Border
+        {
+            Width = 52,
+            Height = 52,
+            CornerRadius = new CornerRadius(16),
+            Background = Theme.Brush(Theme.CardActive),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Child = new FontIcon { Glyph = glyph, FontSize = 22, Foreground = Theme.Brush(Theme.Text) },
+        };
+        var stack = new StackPanel { Spacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(iconBox);
+        stack.Children.Add(new TextBlock
         {
             Text = label,
-            FontSize = 15,
-            Foreground = Theme.Brush(Theme.Text),
-            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 12,
+            Foreground = Theme.Brush(Theme.Muted),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
         });
         var button = new Button
         {
-            Height = 56,
-            Padding = new Thickness(12, 0, 12, 0),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 6, 2, 4),
             CornerRadius = new CornerRadius(14),
-            Background = Theme.Brush(Theme.Card),
-            BorderBrush = Theme.Brush(Theme.Border),
-            BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Content = content,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = stack,
         };
         button.Click += click;
         return button;
@@ -224,10 +267,7 @@ public sealed partial class SidebarWindow : Window
         PageHost.Children.Clear();
 
         var (quickCard, quickBody) = MakeCard("快捷工具");
-        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var r = 0; r < 3; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var grid = NewTileGrid(2);
         (string Glyph, string Label, string Target)[] actions =
         [
             ("\uE7C4", "任务管理器", "taskmgr.exe"),
@@ -240,26 +280,23 @@ public sealed partial class SidebarWindow : Window
         for (var i = 0; i < actions.Length; i++)
         {
             var a = actions[i];
-            var tile = MakeTile(a.Glyph, a.Label, (_, _) => QuickActions.Launch(a.Target));
-            Grid.SetRow(tile, i / 2);
-            Grid.SetColumn(tile, i % 2);
+            var tile = MakeGridTile(a.Glyph, a.Label, (_, _) => QuickActions.Launch(a.Target));
+            Grid.SetRow(tile, i / 4);
+            Grid.SetColumn(tile, i % 4);
             grid.Children.Add(tile);
         }
         quickBody.Children.Add(grid);
         PageHost.Children.Add(quickCard);
 
         var (teachCard, teachBody) = MakeCard("授课工具");
-        var teachGrid = new Grid { ColumnSpacing = 8 };
-        teachGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        teachGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var timerTile = MakeTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer());
-        var annotateTile = MakeTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync());
+        var teachGrid = NewTileGrid(1);
+        var timerTile = MakeGridTile("\uE823", "计时器", (_, _) => App.Current.ShowTimer());
+        var annotateTile = MakeGridTile("\uE70F", "随时批注", async (_, _) => await App.Current.StartAnnotationAsync());
         Grid.SetColumn(timerTile, 0);
         Grid.SetColumn(annotateTile, 1);
         teachGrid.Children.Add(timerTile);
         teachGrid.Children.Add(annotateTile);
         teachBody.Children.Add(teachGrid);
-        AddDescription(teachBody, "计时器为独立悬浮窗口；随时批注会先收起侧栏再进入全屏批注。");
         PageHost.Children.Add(teachCard);
 
         var (sysCard, sysBody) = MakeCard("系统状态");
@@ -281,7 +318,7 @@ public sealed partial class SidebarWindow : Window
         row.Children.Add(name);
         row.Children.Add(value);
         body.Children.Add(row);
-        var bar = new ProgressBar { Height = 10, Minimum = 0, Maximum = 100, Foreground = Theme.Brush(color), Background = Theme.Brush(Theme.Card), CornerRadius = new CornerRadius(5) };
+        var bar = new ProgressBar { Height = 8, Minimum = 0, Maximum = 100, Foreground = Theme.Brush(color), Background = Theme.Brush(Theme.CardHover), CornerRadius = new CornerRadius(4) };
         body.Children.Add(bar);
         return (value, bar);
     }
@@ -383,8 +420,8 @@ public sealed partial class SidebarWindow : Window
         PageHost.Children.Add(fileCard);
 
         var (aboutCard, aboutBody) = MakeCard("关于");
-        aboutBody.Children.Add(new TextBlock { Text = $"WinSide 0.2 · WinUI 3 + Rust Core {RustCore.Version()}", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
-        aboutBody.Children.Add(new TextBlock { Text = "界面：WinUI 3 + Win2D；核心：Rust winside_core.dll（系统监控 / 截屏 / AppBar / 圆角）", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
+        aboutBody.Children.Add(new TextBlock { Text = $"WinSide 0.3 · WinUI 3 + Rust Core {RustCore.Version()}", FontSize = 13, Foreground = Theme.Brush(Theme.Text) });
+        aboutBody.Children.Add(new TextBlock { Text = "界面：WinUI 3 + Win2D；核心：Rust winside_core.dll（系统监控 / 音量 / 截屏 / AppBar / 圆角）", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Theme.Brush(Theme.Muted) });
         PageHost.Children.Add(aboutCard);
 
         UpdateSettingsVisuals();

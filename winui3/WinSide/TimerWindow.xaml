@@ -49,12 +49,12 @@
                     Background="{StaticResource AppAccentBrush}" BorderThickness="0"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Click="OnPlayClick">
                 <Button.Resources>
-                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#5CD0FC" />
-                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#209ED2" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#5CD0FC" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#209ED2" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#33BEFA" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0095CC" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#33BEFA" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#0095CC" />
                 </Button.Resources>
-                <FontIcon x:Name="PlayIcon" Glyph="&#xE768;" FontSize="22" Foreground="#0D1521" />
+                <FontIcon x:Name="PlayIcon" Glyph="&#xE768;" FontSize="22" Foreground="#1E2A44" />
             </Button>
         </Grid>
     </Grid>

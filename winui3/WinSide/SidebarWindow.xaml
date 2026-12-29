@@ -5,47 +5,61 @@
     <Grid x:Name="Root" Background="{StaticResource AppBgBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Margin="14,10,14,6">
+        <Grid Grid.Row="0" Margin="14,12,10,4" MinHeight="52">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="40" />
-                <ColumnDefinition Width="8" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border Width="40" Height="40" CornerRadius="12" Background="{StaticResource AppAccentSoftBrush}" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xE700;" FontSize="18" Foreground="{StaticResource AppAccentBrush}" />
-            </Border>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="1">
-                <TextBlock Text="WinSide 工具栏" FontSize="19" FontWeight="SemiBold" Foreground="{StaticResource AppTextBrush}" />
-                <TextBlock Text="触控侧边栏 · 常用工具与系统状态" FontSize="12" Foreground="{StaticResource AppMutedBrush}" />
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="ClockText" Text="00:00" FontSize="30" FontWeight="SemiBold"
+                           Foreground="{StaticResource AppTextBrush}" VerticalAlignment="Center" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="DateText" Text="01-01 星期一" FontSize="12"
+                               Foreground="{StaticResource AppMutedBrush}" />
+                </StackPanel>
             </StackPanel>
-            <Button x:Name="CollapseButton" Grid.Column="3" Width="44" Height="44" Padding="0" CornerRadius="12"
-                    Background="Transparent" BorderThickness="0" HorizontalAlignment="Right" VerticalAlignment="Center"
-                    Click="OnCollapseClick">
-                <FontIcon x:Name="CollapseIcon" Glyph="&#xE76C;" FontSize="15" Foreground="{StaticResource AppTextBrush}" />
-            </Button>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Top">
+                <Button x:Name="CollapseButton" Width="36" Height="36" Padding="0" CornerRadius="10"
+                        Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                        Click="OnCollapseClick">
+                    <FontIcon x:Name="CollapseIcon" Glyph="&#xE76C;" FontSize="14"
+                              Foreground="{StaticResource AppMutedBrush}" />
+                </Button>
+                <Button x:Name="SettingsButton" Height="36" Padding="10,0" CornerRadius="10"
+                        Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                        Click="OnSettingsClick">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon x:Name="SettingsIcon" Glyph="&#xE713;" FontSize="15"
+                                  Foreground="{StaticResource AppTextBrush}" />
+                        <TextBlock x:Name="SettingsLabel" Text="设置" FontSize="14"
+                                   Foreground="{StaticResource AppTextBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
         </Grid>
 
-        <Grid Grid.Row="1" Margin="14,0,14,8" Height="44">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Button x:Name="ToolsTab" Grid.Column="0" Padding="0" CornerRadius="12" BorderThickness="1" Click="OnToolsTabClick">
-                <TextBlock Text="工具" FontSize="16" FontWeight="SemiBold" />
-            </Button>
-            <Button x:Name="SettingsTab" Grid.Column="2" Padding="0" CornerRadius="12" BorderThickness="1" Click="OnSettingsTabClick">
-                <TextBlock Text="设置" FontSize="16" FontWeight="SemiBold" />
-            </Button>
-        </Grid>
-
-        <ScrollViewer Grid.Row="2" Padding="12,0,12,12" VerticalScrollBarVisibility="Auto">
+        <ScrollViewer Grid.Row="1" Padding="12,2,12,10" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="PageHost" Spacing="10" />
         </ScrollViewer>
+
+        <Border x:Name="DockPanel" Grid.Row="2" Padding="14,6,16,10"
+                Background="{StaticResource AppElevatedBrush}">
+            <StackPanel Spacing="2">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="16"
+                              Foreground="{StaticResource AppTextBrush}" VerticalAlignment="Center" />
+                    <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="1"
+                            Value="50" ValueChanged="OnVolumeChanged" VerticalAlignment="Center" />
+                </Grid>
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

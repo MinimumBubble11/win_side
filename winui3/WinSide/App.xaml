@@ -8,33 +8,32 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
-            <Color x:Key="AppElevatedColor">#131E2E</Color>
-            <SolidColorBrush x:Key="AppElevatedBrush" Color="{StaticResource AppElevatedColor}" />
-            <SolidColorBrush x:Key="ButtonBackground" Color="#182639" />
-            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#21334B" />
-            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#283F5C" />
-            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#182639" />
-            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#2A3D56" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#38BDF8" />
-            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#38BDF8" />
-            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#2A3D56" />
-            <SolidColorBrush x:Key="ButtonForeground" Color="#ECF4FC" />
-            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#ECF4FC" />
-            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#ECF4FC" />
-            <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#96A9C0" />
+            <SolidColorBrush x:Key="AppElevatedBrush" Color="#24324F" />
+            <SolidColorBrush x:Key="ButtonBackground" Color="#2A3A5C" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#33466C" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#3C537F" />
+            <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#2A3A5C" />
+            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#3A4E75" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#00AEEC" />
+            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#00AEEC" />
+            <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#3A4E75" />
+            <SolidColorBrush x:Key="ButtonForeground" Color="#F3F7FF" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#F3F7FF" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#F3F7FF" />
+            <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#ABBBD8" />
             <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="UseSystemFocusVisuals" Value="False" />
                 <Setter Property="IsTabStop" Value="False" />
             </Style>
-            <Color x:Key="AppBgColor">#0D1521</Color>
-            <Color x:Key="AppCardColor">#182639</Color>
-            <Color x:Key="AppCardHoverColor">#21334B</Color>
-            <Color x:Key="AppCardActiveColor">#283F5C</Color>
-            <Color x:Key="AppBorderColor">#2A3D56</Color>
-            <Color x:Key="AppAccentColor">#38BDF8</Color>
-            <Color x:Key="AppAccentSoftColor">#18405C</Color>
-            <Color x:Key="AppTextColor">#ECF4FC</Color>
-            <Color x:Key="AppMutedColor">#96A9C0</Color>
+            <Color x:Key="AppBgColor">#1E2A44</Color>
+            <Color x:Key="AppCardColor">#2A3A5C</Color>
+            <Color x:Key="AppCardHoverColor">#33466C</Color>
+            <Color x:Key="AppCardActiveColor">#3C537F</Color>
+            <Color x:Key="AppBorderColor">#3A4E75</Color>
+            <Color x:Key="AppAccentColor">#00AEEC</Color>
+            <Color x:Key="AppAccentSoftColor">#14405E</Color>
+            <Color x:Key="AppTextColor">#F3F7FF</Color>
+            <Color x:Key="AppMutedColor">#ABBBD8</Color>
             <SolidColorBrush x:Key="AppBgBrush" Color="{StaticResource AppBgColor}" />
             <SolidColorBrush x:Key="AppCardBrush" Color="{StaticResource AppCardColor}" />
             <SolidColorBrush x:Key="AppCardHoverBrush" Color="{StaticResource AppCardHoverColor}" />
@@ -44,6 +43,18 @@
             <SolidColorBrush x:Key="AppAccentSoftBrush" Color="{StaticResource AppAccentSoftColor}" />
             <SolidColorBrush x:Key="AppTextBrush" Color="{StaticResource AppTextColor}" />
             <SolidColorBrush x:Key="AppMutedBrush" Color="{StaticResource AppMutedColor}" />
+            <SolidColorBrush x:Key="SliderTrackFill" Color="#3A4E75" />
+            <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#3A4E75" />
+            <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#3A4E75" />
+            <SolidColorBrush x:Key="SliderTrackFillDisabled" Color="#2F405F" />
+            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#00AEEC" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#33BEFA" />
+            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#0095CC" />
+            <SolidColorBrush x:Key="SliderTrackValueFillDisabled" Color="#3A6B85" />
+            <SolidColorBrush x:Key="SliderThumbBackground" Color="#F3F7FF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#DCE6F7" />
+            <SolidColorBrush x:Key="SliderThumbBackgroundDisabled" Color="#7F91B0" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

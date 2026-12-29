@@ -57,7 +57,7 @@ internal static class WindowHelper
         Native.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
         Native.DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
         // DWMWA_BORDER_COLOR (Windows 11+); ignored on Windows 10.
-        var border = 0x0021150D; // #0D1521 in COLORREF (0x00BBGGRR)
+        var border = 0x00442A1E; // #1E2A44 in COLORREF (0x00BBGGRR)
         Native.DwmSetWindowAttribute(hwnd, 34, ref border, sizeof(int));
 
         var style = Native.GetWindowStyle(hwnd, Native.GWL_STYLE).ToInt64();

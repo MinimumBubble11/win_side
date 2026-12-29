@@ -37,6 +37,12 @@ internal static class RustCore
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_set_panel_region(IntPtr hwnd, int width, int height, int radius, int roundLeft, int roundRight);
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_get_volume(out float level);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int winside_set_volume(float level);
+
     public static string Version()
     {
         try
@@ -110,6 +116,30 @@ internal static class RustCore
         catch
         {
             // ignore
+        }
+    }
+
+    public static float? GetVolume()
+    {
+        try
+        {
+            return winside_get_volume(out var level) == 0 ? level : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool SetVolume(float level)
+    {
+        try
+        {
+            return winside_set_volume(level) == 0;
+        }
+        catch
+        {
+            return false;
         }
     }
 }

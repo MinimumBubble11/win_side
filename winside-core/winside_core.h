@@ -21,6 +21,8 @@ int32_t winside_capture_screen(int32_t x, int32_t y, int32_t w, int32_t h, uint8
 int32_t winside_appbar_register(intptr_t hwnd, int32_t edge, int32_t left, int32_t top, int32_t right, int32_t bottom);
 void winside_appbar_remove(intptr_t hwnd);
 int32_t winside_set_panel_region(intptr_t hwnd, int32_t width, int32_t height, int32_t radius, int32_t round_left, int32_t round_right);
+int32_t winside_get_volume(float* out);
+int32_t winside_set_volume(float level);
 
 #ifdef __cplusplus
 }
