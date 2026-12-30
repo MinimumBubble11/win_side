@@ -15,12 +15,22 @@ internal static class MonitorHelper
         var info = new Native.MONITORINFO { cbSize = (uint)Marshal.SizeOf<Native.MONITORINFO>() };
         if (hmon != IntPtr.Zero && Native.GetMonitorInfo(hmon, ref info))
         {
+            // Read the DPI from the monitor, not the foreground window: a foreground
+            // window owned by a DPI-unaware process reports 96 dpi and made the ear
+            // capsule (and everything scaled from it) occasionally shrink.
             var dpi = 96u;
-            var hwnd = Native.GetForegroundWindow();
-            if (hwnd != IntPtr.Zero)
+            if (Native.GetDpiForMonitor(hmon, 0 /* MDT_EFFECTIVE_DPI */, out var dpiX, out _) == 0 && dpiX != 0)
             {
-                var d = Native.GetDpiForWindow(hwnd);
-                if (d != 0) dpi = d;
+                dpi = dpiX;
+            }
+            else
+            {
+                var hwnd = Native.GetForegroundWindow();
+                if (hwnd != IntPtr.Zero)
+                {
+                    var d = Native.GetDpiForWindow(hwnd);
+                    if (d != 0) dpi = d;
+                }
             }
             return new MonitorInfo(info.rcMonitor, info.rcWork, dpi);
         }

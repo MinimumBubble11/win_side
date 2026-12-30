@@ -22,7 +22,7 @@ public sealed partial class AnnotateToolbarWindow : Window
     // 420x76 dp toolbar design units.
     private const double ButtonDip = 36;
     private const double CornerDip = 8;
-    private const double WindowWidthDip = 250;
+    private const double WindowWidthDip = 209;
     private const double WindowHeightDip = 47;
     private const double IconDip = 13;
     private const double LabelDip = 6.5;
@@ -38,7 +38,6 @@ public sealed partial class AnnotateToolbarWindow : Window
         new(1, "\uE70F", "笔"),
         new(2, "\uE75C", "橡皮"),
         new(3, "\uE7A7", "撤销"),
-        new(4, "\uE74E", "保存"),
         new(5, "\uE711", "退出"),
     ];
 
@@ -69,17 +68,14 @@ public sealed partial class AnnotateToolbarWindow : Window
     private bool _tracking;
     private bool _dragging;
     private bool _closing;
-    private Native.POINT _pressCursor;
-    private int _dragLeft;
-    private int _dragTop;
+    private Point _pressPoint;
+    private double _dragScale = 1.0;
     private Flyout? _paletteFlyout;
     private Flyout? _clearFlyout;
     private Border? _clearFill;
     private Border? _clearThumb;
     private bool _clearDragging;
     private double _clearProgress;
-    private double _clearPressX;
-    private Native.POINT _clearPressCursor;
     private double _scale = 1.0;
 
     public AnnotateToolbarWindow()
@@ -241,25 +237,26 @@ public sealed partial class AnnotateToolbarWindow : Window
 
     private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        var pt = e.GetCurrentPoint(Root).Position;
-        _press = HitIndex(pt);
+        var pt = e.GetCurrentPoint(Root);
+        _press = HitIndex(pt.Position);
         _tracking = true;
         _dragging = false;
-        Native.GetCursorPos(out _pressCursor);
-        Native.GetWindowRect(_hwnd, out var rc);
-        _dragLeft = rc.Left;
-        _dragTop = rc.Top;
+        _pressPoint = pt.Position;
+        _dragScale = Root.XamlRoot?.RasterizationScale ?? _scale;
         Root.CapturePointer(e.Pointer);
         UpdateVisuals();
     }
 
     private void OnRootPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        var pt = e.GetCurrentPoint(Root);
+        // Ignore hover/stale moves that arrive while the button is not actually held.
+        if (_tracking && !pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
+        var cur = pt.Position;
         if (_tracking && !_dragging)
         {
-            Native.GetCursorPos(out var cur);
-            var dx = cur.X - _pressCursor.X;
-            var dy = cur.Y - _pressCursor.Y;
+            var dx = (cur.X - _pressPoint.X) * _dragScale;
+            var dy = (cur.Y - _pressPoint.Y) * _dragScale;
             if (Math.Abs(dx) + Math.Abs(dy) >= 6)
             {
                 // Pressed and dragged (on a button or on the toolbar background):
@@ -274,13 +271,12 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
         if (_dragging)
         {
-            DragToCursor();
+            DragToPointer(cur);
             return;
         }
         if (_press < 0)
         {
-            var pt = e.GetCurrentPoint(Root).Position;
-            var hit = HitIndex(pt);
+            var hit = HitIndex(cur);
             if (hit != _hover)
             {
                 _hover = hit;
@@ -289,11 +285,15 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
     }
 
-    private void DragToCursor()
+    /// <summary>
+    /// Moves the window from the pointer position reported by XAML (works for
+    /// touch and pen too, unlike GetCursorPos which stays on the last mouse pos).
+    /// </summary>
+    private void DragToPointer(Point cur)
     {
-        Native.GetCursorPos(out var cur);
-        var x = _dragLeft + cur.X - _pressCursor.X;
-        var y = _dragTop + cur.Y - _pressCursor.Y;
+        Native.GetWindowRect(_hwnd, out var rc);
+        var x = rc.Left + (int)Math.Round((cur.X - _pressPoint.X) * _dragScale);
+        var y = rc.Top + (int)Math.Round((cur.Y - _pressPoint.Y) * _dragScale);
         var monitor = MonitorHelper.Primary();
         var w = (int)Math.Round(WindowWidthDip * _scale);
         var h = (int)Math.Round(WindowHeightDip * _scale);
@@ -310,13 +310,10 @@ public sealed partial class AnnotateToolbarWindow : Window
         _tracking = false;
         _dragging = false;
         Root.ReleasePointerCapture(e.Pointer);
-        if (wasDragging) DragToCursor();
+        var pt = e.GetCurrentPoint(Root).Position;
+        if (wasDragging) DragToPointer(pt);
         UpdateVisuals();
-        if (pressed >= 0 && !wasDragging)
-        {
-            var pt = e.GetCurrentPoint(Root).Position;
-            if (HitIndex(pt) == pressed) Execute(pressed);
-        }
+        if (pressed >= 0 && !wasDragging && HitIndex(pt) == pressed) Execute(pressed);
     }
 
     private void Execute(int index)
@@ -337,9 +334,6 @@ public sealed partial class AnnotateToolbarWindow : Window
             case 3:
                 RustCore.AnnotateUndo();
                 FocusOverlay();
-                break;
-            case 4:
-                _ = SaveAsync();
                 break;
             case 5:
                 RustCore.AnnotateStop();
@@ -550,28 +544,31 @@ public sealed partial class AnnotateToolbarWindow : Window
         _clearThumb = thumb;
 
         // Track the drag on the whole panel so the pointer can leave the host
-        // while the captured pointer still delivers moves.
+        // while the captured pointer still delivers moves. Positions come from the
+        // XAML pointer (relative to the slider host) so touch and pen work too,
+        // unlike GetCursorPos which only follows the mouse.
         panel.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        panel.ManipulationMode = ManipulationModes.None;
         panel.PointerPressed += (_, e) =>
         {
             _clearDragging = true;
             panel.CapturePointer(e.Pointer);
-            _clearPressX = e.GetCurrentPoint(host).Position.X;
-            Native.GetCursorPos(out _clearPressCursor);
-            UpdateClearFromX(_clearPressX);
+            UpdateClearFromX(e.GetCurrentPoint(host).Position.X);
             e.Handled = true;
         };
-        panel.PointerMoved += (_, _) =>
+        panel.PointerMoved += (_, e) =>
         {
             if (!_clearDragging) return;
-            Native.GetCursorPos(out var cur);
-            var scale = _scale <= 0 ? 1.0 : _scale;
-            UpdateClearFromX(_clearPressX + (cur.X - _clearPressCursor.X) / scale);
+            var pt = e.GetCurrentPoint(host);
+            if (!pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
+            UpdateClearFromX(pt.Position.X);
+            e.Handled = true;
         };
         panel.PointerReleased += (_, e) =>
         {
             if (!_clearDragging) return;
             _clearDragging = false;
+            UpdateClearFromX(e.GetCurrentPoint(host).Position.X);
             panel.ReleasePointerCapture(e.Pointer);
             var progress = _clearProgress;
             ResetClearSlider();
@@ -631,20 +628,6 @@ public sealed partial class AnnotateToolbarWindow : Window
             _clearFill.Margin = new Thickness(ClearThumbDip / 2, 0, 0, 0);
             _clearFill.Width = progress * ClearTravelDip;
         }
-    }
-
-    private async Task SaveAsync()
-    {
-        _paletteFlyout?.Hide();
-        _clearFlyout?.Hide();
-        // The capture must not include the toolbar, so hide it for a moment.
-        Native.ShowWindow(_hwnd, Native.SW_HIDE);
-        await Task.Delay(80);
-        var ok = RustCore.AnnotateSave();
-        Native.ShowWindow(_hwnd, Native.SW_SHOWNOACTIVATE);
-        RaiseAboveOverlay();
-        if (ok) Native.MessageBeep(Native.MB_ICONASTERISK);
-        FocusOverlay();
     }
 
     /// <summary>Places the toolbar near the docked edge, vertically centred.</summary>

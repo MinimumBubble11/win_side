@@ -123,7 +123,11 @@ internal sealed class EarHost : IDisposable
                 host._dragHwnd = hwnd;
                 host._dragLeft = hwnd == host._left;
                 host._dragging = false;
-                Native.GetCursorPos(out host._dragStartCursor);
+                // Use the message coordinates (promoted from touch as well) rather
+                // than GetCursorPos, which ignores touch input.
+                var down = LParamPoint(lParam);
+                Native.ClientToScreen(hwnd, ref down);
+                host._dragStartCursor = down;
                 Native.GetWindowRect(hwnd, out var wr);
                 host._dragStartTop = wr.Top;
                 Native.SetCapture(hwnd);
@@ -131,7 +135,8 @@ internal sealed class EarHost : IDisposable
             case Native.WM_MOUSEMOVE:
                 if (host._dragHwnd == hwnd)
                 {
-                    Native.GetCursorPos(out var cur);
+                    var cur = LParamPoint(lParam);
+                    Native.ClientToScreen(hwnd, ref cur);
                     var dy = Math.Abs(cur.Y - host._dragStartCursor.Y);
                     var dx = Math.Abs(cur.X - host._dragStartCursor.X);
                     if (host._dragging || dy > 8 || dx > 8)

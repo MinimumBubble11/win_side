@@ -80,9 +80,6 @@ internal static class RustCore
     private static extern int winside_annotate_clear();
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int winside_annotate_save();
-
-    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     private static extern int winside_annotate_focus();
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
@@ -338,18 +335,6 @@ internal static class RustCore
         try
         {
             return winside_annotate_clear() == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    public static bool AnnotateSave()
-    {
-        try
-        {
-            return winside_annotate_save() == 0;
         }
         catch
         {

@@ -2,6 +2,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 using Windows.Graphics;
 using WinSide.Controls;
 using WinSide.Interop;
@@ -38,9 +39,8 @@ public sealed partial class TimerWindow : Window
     private bool _alarmPlaying;
     private bool _positioned;
     private bool _dragging;
-    private Native.POINT _dragCursor;
-    private int _dragLeft;
-    private int _dragTop;
+    private Point _pressPoint;
+    private double _dragScale = 1.0;
 
     public TimerWindow()
     {
@@ -75,23 +75,25 @@ public sealed partial class TimerWindow : Window
         _appWindow!.Resize(new SizeInt32(w, h));
         WindowHelper.ApplyPanelRegion(_hwnd, w, h, (int)Math.Round(14 * monitor.Scale), true, true);
 
-        // Drag by header blank area.
+        // Drag by header blank area. Pointer positions come from XAML so touch
+        // and pen dragging work too (GetCursorPos only tracks the mouse).
         DragArea.PointerPressed += (_, e) =>
         {
             _dragging = true;
             DragArea.CapturePointer(e.Pointer);
-            Native.GetCursorPos(out _dragCursor);
-            Native.GetWindowRect(_hwnd, out var rc);
-            _dragLeft = rc.Left;
-            _dragTop = rc.Top;
+            _pressPoint = e.GetCurrentPoint(Root).Position;
+            _dragScale = Root.XamlRoot?.RasterizationScale ?? MonitorHelper.Primary().Scale;
             e.Handled = true;
         };
         DragArea.PointerMoved += (_, e) =>
         {
             if (!_dragging) return;
-            Native.GetCursorPos(out var cur);
-            var x = _dragLeft + cur.X - _dragCursor.X;
-            var y = _dragTop + cur.Y - _dragCursor.Y;
+            var pt = e.GetCurrentPoint(Root);
+            if (!pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
+            var cur = pt.Position;
+            Native.GetWindowRect(_hwnd, out var rc);
+            var x = rc.Left + (int)Math.Round((cur.X - _pressPoint.X) * _dragScale);
+            var y = rc.Top + (int)Math.Round((cur.Y - _pressPoint.Y) * _dragScale);
             _appWindow?.Move(new PointInt32(x, y));
         };
         DragArea.PointerReleased += (_, e) =>

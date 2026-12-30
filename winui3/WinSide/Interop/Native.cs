@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 
 namespace WinSide.Interop;
 
@@ -165,6 +165,9 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hWnd);
 
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
     [DllImport("user32.dll")]
     public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
 
@@ -176,6 +179,9 @@ public static class Native
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT pt);
+
+    [DllImport("user32.dll")]
+    public static extern bool ClientToScreen(IntPtr hWnd, ref POINT pt);
 
     [DllImport("user32.dll")]
     public static extern bool SetCapture(IntPtr hWnd);

@@ -4,7 +4,6 @@
 //! `winside_annotate_*` exports.
 
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -18,17 +17,15 @@ macro_rules! warn {
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, EndPaint, GetDC, HDC, HGDIOBJ, PAINTSTRUCT, RGBQUAD, ROP_CODE, ReleaseDC,
-    SRCCOPY, SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC,
+    HDC, HGDIOBJ, PAINTSTRUCT, RGBQUAD, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect,
-    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, RegisterClassExW,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetCursor,
+    CreateWindowExW, DefWindowProcW, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST,
+    IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, RegisterClassExW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
     UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE, WM_CLOSE, WM_ERASEBKGND,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
@@ -361,15 +358,6 @@ pub extern "C" fn winside_annotate_clear() -> i32 {
     }
     clear_strokes();
     0
-}
-
-/// Saves the current screen with the ink composited on top. Returns 0 on success.
-#[unsafe(no_mangle)]
-pub extern "C" fn winside_annotate_save() -> i32 {
-    match save_annotation() {
-        Ok(_path) => 0,
-        Err(_err) => -1,
-    }
 }
 
 /// Brings the overlay back to the foreground so drawing and Esc keep working
@@ -1135,161 +1123,6 @@ fn create_dib(w: i32, h: i32) -> Option<(isize, isize, isize)> {
         ReleaseDC(None, screen_dc);
         Some((mem_dc.0 as isize, hbmp.0 as isize, bits as isize))
     }
-}
-
-fn capture_screen(left: i32, top: i32, w: i32, h: i32) -> Option<Vec<u32>> {
-    unsafe {
-        let screen_dc = GetDC(None);
-        if screen_dc.0.is_null() {
-            return None;
-        }
-        let mem_dc = CreateCompatibleDC(Some(screen_dc));
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            bmiColors: [RGBQUAD::default()],
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let hbmp = match CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-        {
-            Ok(bitmap) => bitmap,
-            Err(_) => {
-                ReleaseDC(None, screen_dc);
-                return None;
-            }
-        };
-        let old = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
-        let rop = ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0);
-        let _ = BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), left, top, rop);
-        let data = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec();
-        SelectObject(mem_dc, old);
-        let _ = DeleteObject(HGDIOBJ(hbmp.0));
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(None, screen_dc);
-        Some(data)
-    }
-}
-
-/// Hides the overlay so the live screen underneath can be captured. The WinUI
-/// toolbar hides itself before calling `winside_annotate_save`.
-fn hide_overlay_for_capture() -> Option<RECT> {
-    let overlay = with_state(|s| s.overlay).unwrap_or(0);
-    if overlay == 0 {
-        return None;
-    }
-    let hwnd = HWND(overlay as *mut c_void);
-    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-        return None;
-    }
-    let mut rect = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
-    Some(rect)
-}
-
-fn restore_overlay_after_capture(rect: Option<RECT>) {
-    if let Some(rect) = rect
-        && let Some(overlay) = with_state(|s| s.overlay)
-        && overlay != 0
-    {
-        unsafe {
-            let _ = SetWindowPos(
-                HWND(overlay as *mut c_void),
-                Some(HWND_TOPMOST),
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
-    }
-}
-
-fn save_annotation() -> Result<PathBuf> {
-    let saved = hide_overlay_for_capture();
-    std::thread::sleep(std::time::Duration::from_millis(90));
-    let background = with_state(|s| {
-        if s.active {
-            Some((s.mon_left, s.mon_top, s.width, s.height))
-        } else {
-            None
-        }
-    })
-    .flatten()
-    .and_then(|(left, top, w, h)| capture_screen(left, top, w, h));
-    restore_overlay_after_capture(saved);
-
-    let rendered = with_state(|s| {
-        if !s.active {
-            return None;
-        }
-        let w = s.width;
-        let h = s.height;
-        let mut layer = vec![0u32; (w * h) as usize];
-        for stroke in &s.strokes {
-            draw_stroke(&mut layer, w, h, stroke, STROKE_ALPHA);
-        }
-        let background = background.as_deref();
-        let mut rgb = vec![0u8; (w * h * 3) as usize];
-        for (i, pixel) in layer.iter().enumerate() {
-            let sa = ((pixel >> 24) & 0xFF) as f32 / 255.0;
-            let lr = ((pixel >> 16) & 0xFF) as f32;
-            let lg = ((pixel >> 8) & 0xFF) as f32;
-            let lb = (pixel & 0xFF) as f32;
-            let (br, bgc, bb) = match background {
-                Some(bg) => {
-                    let q = bg.get(i).copied().unwrap_or(0);
-                    (
-                        ((q >> 16) & 0xFF) as f32,
-                        ((q >> 8) & 0xFF) as f32,
-                        (q & 0xFF) as f32,
-                    )
-                }
-                None => (0.0, 0.0, 0.0),
-            };
-            let inv = 1.0 - sa;
-            rgb[i * 3] = (lr + br * inv).clamp(0.0, 255.0) as u8;
-            rgb[i * 3 + 1] = (lg + bgc * inv).clamp(0.0, 255.0) as u8;
-            rgb[i * 3 + 2] = (lb + bb * inv).clamp(0.0, 255.0) as u8;
-        }
-        Some((w, h, rgb))
-    })
-    .flatten()
-    .ok_or_else(|| anyhow!("annotation not active"))?;
-
-    let (w, h, rgb) = rendered;
-    let base = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("Pictures").join("WinSide");
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let st = unsafe { GetLocalTime() };
-    let name = format!(
-        "批注_{:04}{:02}{:02}_{:02}{:02}{:02}.png",
-        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
-    );
-    let path = dir.join(name);
-    let file =
-        std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-    let writer = std::io::BufWriter::new(file);
-    let mut encoder = png::Encoder::new(writer, w as u32, h as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut png_writer = encoder.write_header().context("writing PNG header")?;
-    png_writer
-        .write_image_data(&rgb)
-        .context("writing PNG data")?;
-    Ok(path)
 }
 
 unsafe extern "system" fn overlay_wnd_proc(

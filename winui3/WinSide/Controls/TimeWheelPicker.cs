@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -30,8 +30,6 @@ public sealed class TimeWheelPicker : Grid
         public bool Pressed;
         public double PressStartY;
         public double PressOffset;
-        public int PressScreenY;
-        public double PressScale = 1.0;
         public uint PointerId;
     }
 
@@ -181,9 +179,6 @@ public sealed class TimeWheelPicker : Grid
         col.PressStartY = pt.Position.Y;
         col.PressOffset = col.Offset;
         col.AnimTarget = 0;
-        Interop.Native.GetCursorPos(out var cursor);
-        col.PressScreenY = cursor.Y;
-        col.PressScale = Math.Max(1.0, XamlRoot?.RasterizationScale ?? 1.0);
         _activeColumn = index;
         CapturePointer(e.Pointer);
         e.Handled = true;
@@ -195,8 +190,13 @@ public sealed class TimeWheelPicker : Grid
         var index = _activeColumn;
         var col = _columns[index];
         if (!col.Pressed || e.Pointer.PointerId != col.PointerId) return;
-        Interop.Native.GetCursorPos(out var cursor);
-        var dy = (cursor.Y - col.PressScreenY) / col.PressScale;
+        var pt = e.GetCurrentPoint(_grid);
+        // Ignore stale moves that arrive without a pressed contact (they can carry
+        // a bogus position and would make the wheel jump).
+        if (!pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
+        // Use the XAML pointer position (relative to the picker) instead of the
+        // mouse cursor so dragging also works with touch and pen.
+        var dy = pt.Position.Y - col.PressStartY;
         if (!col.Dragging && Math.Abs(dy) > 4) col.Dragging = true;
         if (col.Dragging)
         {

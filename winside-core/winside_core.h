@@ -49,7 +49,6 @@ int32_t winside_annotate_set_width(int32_t index);
 int32_t winside_annotate_get_width(void);
 int32_t winside_annotate_undo(void);
 int32_t winside_annotate_clear(void);
-int32_t winside_annotate_save(void);
 int32_t winside_annotate_focus(void);
 
 #ifdef __cplusplus
