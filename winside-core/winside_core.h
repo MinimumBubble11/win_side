@@ -47,7 +47,9 @@ int32_t winside_annotate_set_color(int32_t index);
 int32_t winside_annotate_get_color(void);
 int32_t winside_annotate_set_width(int32_t index);
 int32_t winside_annotate_get_width(void);
+/* undoes one ink action in order: last pen stroke, last eraser gesture, or last clear; 1 when ink changed */
 int32_t winside_annotate_undo(void);
+/* clears every stroke; the clear is itself undoable; 0 on success */
 int32_t winside_annotate_clear(void);
 int32_t winside_annotate_focus(void);
 

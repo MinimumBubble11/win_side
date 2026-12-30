@@ -24,13 +24,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST,
-    IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, RegisterClassExW,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE, WM_CLOSE, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER,
-    WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    IDC_ARROW, IDC_CROSS, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -41,12 +41,16 @@ const OVERLAY_CLASS: PCWSTR = w!("WinSideAnnotateOverlay");
 
 /// Title of the WinUI toolbar window; raised again whenever the overlay is
 /// activated so its buttons stay clickable above the full-screen overlay.
-const TOOLBAR_TITLE: PCWSTR = w!("WinSide 批注工具");
+const TOOLBAR_TITLE: PCWSTR = w!("WinSide 鎵规敞宸ュ叿");
 
 const STROKE_ALPHA: f32 = 1.0;
 const FLUSH_TIMER_ID: usize = 1;
 const FLUSH_INTERVAL_MS: u32 = 12;
 const ERASER_RADIUS_DP: f32 = 18.0;
+/// Posted to the overlay when it gets activated: the raised toolbar must come
+/// after the activation finishes moving the overlay to the top of the z-order,
+/// otherwise the overlay ends up covering the toolbar.
+const WM_APP_RAISE_TOOLBAR: u32 = WM_APP + 1;
 
 const SWATCHES: [Rgb; 5] = [
     (239, 68, 68),
@@ -90,6 +94,38 @@ struct Stroke {
     points: Vec<(f32, f32)>,
 }
 
+const UNDO_LIMIT: usize = 32;
+
+/// Undo history: one snapshot per user-visible ink action (a finished pen
+/// stroke, a whole eraser gesture, or a clear) holding the ink from before it.
+#[derive(Default)]
+struct History {
+    snapshots: Vec<Vec<Stroke>>,
+}
+
+impl History {
+    fn reset(&mut self) {
+        self.snapshots.clear();
+    }
+
+    fn record(&mut self, snapshot: Vec<Stroke>) {
+        if self.snapshots.len() >= UNDO_LIMIT {
+            self.snapshots.remove(0);
+        }
+        self.snapshots.push(snapshot);
+    }
+
+    fn undo(&mut self, strokes: &mut Vec<Stroke>) -> bool {
+        match self.snapshots.pop() {
+            Some(snapshot) => {
+                *strokes = snapshot;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 struct AnnotateState {
     overlay: isize,
     active: bool,
@@ -102,6 +138,8 @@ struct AnnotateState {
     width_index: usize,
     tool: ToolKind,
     strokes: Vec<Stroke>,
+    history: History,
+    erase_snapshot: Option<Vec<Stroke>>,
     current: Option<Stroke>,
     buffer: Vec<u32>,
     mem_dc: isize,
@@ -151,6 +189,8 @@ fn empty_state() -> AnnotateState {
         width_index: 0,
         tool: ToolKind::Pen,
         strokes: Vec::new(),
+        history: History::default(),
+        erase_snapshot: None,
         current: None,
         buffer: Vec::new(),
         mem_dc: 0,
@@ -198,6 +238,8 @@ fn create_windows() -> Result<()> {
         width_index: 0,
         tool: ToolKind::Pen,
         strokes: Vec::new(),
+        history: History::default(),
+        erase_snapshot: None,
         current: None,
         buffer: Vec::new(),
         mem_dc: 0,
@@ -213,7 +255,7 @@ fn create_windows() -> Result<()> {
     register_overlay_class()?;
     let instance = instance_handle()?;
 
-    let overlay_title: Vec<u16> = "WinSide 随时批注"
+    let overlay_title: Vec<u16> = "WinSide 闅忔椂鎵规敞"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -333,24 +375,30 @@ pub extern "C" fn winside_annotate_get_width() -> i32 {
     with_state(|s| s.width_index as i32).unwrap_or(-1)
 }
 
-/// Removes the most recent stroke. Returns 1 when a stroke was removed.
+/// Undoes the most recent ink action: removes the last pen stroke, restores the
+/// ink erased by the last eraser gesture, or restores the ink removed by the
+/// last clear. Returns 1 when the ink changed.
 #[unsafe(no_mangle)]
 pub extern "C" fn winside_annotate_undo() -> i32 {
-    let removed = with_state(|s| {
+    let result = with_state(|s| {
         if !s.active {
             return (false, 0);
         }
-        let removed = s.strokes.pop().is_some();
-        (removed, s.overlay)
+        let restored = s.history.undo(&mut s.strokes);
+        if restored {
+            s.current = None;
+            s.erase_snapshot = None;
+        }
+        (restored, s.overlay)
     })
     .unwrap_or((false, 0));
-    if removed.0 && removed.1 != 0 {
-        redraw_all(HWND(removed.1 as *mut c_void));
+    if result.0 && result.1 != 0 {
+        redraw_all(HWND(result.1 as *mut c_void));
     }
-    if removed.0 { 1 } else { 0 }
+    if result.0 { 1 } else { 0 }
 }
 
-/// Clears every stroke. Returns 0 on success.
+/// Clears every stroke (undoable). Returns 0 on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn winside_annotate_clear() -> i32 {
     if !is_active() {
@@ -521,6 +569,8 @@ fn start_annotation() {
     s.erasing = false;
     s.erase_last = None;
     s.strokes.clear();
+    s.history.reset();
+    s.erase_snapshot = None;
     s.current = None;
     s.buffer.resize((width * height) as usize, 0);
     s.buffer.fill(1u32 << 24);
@@ -568,6 +618,8 @@ fn stop_annotation() {
     s.erasing = false;
     s.erase_last = None;
     s.strokes.clear();
+    s.history.reset();
+    s.erase_snapshot = None;
     s.current = None;
     drop(s);
 
@@ -851,6 +903,8 @@ fn overlay_end(hwnd: HWND) {
     if let Some(cur) = s.current.take()
         && !cur.points.is_empty()
     {
+        let snapshot = s.strokes.clone();
+        s.history.record(snapshot);
         s.strokes.push(cur);
     }
     drop(s);
@@ -869,9 +923,11 @@ fn erase_begin(hwnd: HWND, x: f32, y: f32) {
     }
     s.erasing = true;
     s.erase_last = Some((x, y));
+    s.erase_snapshot = Some(s.strokes.clone());
     let radius = ERASER_RADIUS_DP * s.scale;
     let changed = erase_strokes(&mut s.strokes, x, y, radius);
     if changed {
+        commit_erase_snapshot(&mut s);
         rebuild_buffer(&mut s);
         let bounds = eraser_bounds(x, y, x, y, radius);
         add_dirty(&mut s, bounds);
@@ -906,6 +962,7 @@ fn erase_move(hwnd: HWND, x: f32, y: f32) {
     }
     s.erase_last = Some((x, y));
     if changed {
+        commit_erase_snapshot(&mut s);
         rebuild_buffer(&mut s);
         let bounds = eraser_bounds(last.0, last.1, x, y, radius);
         add_dirty(&mut s, bounds);
@@ -916,10 +973,19 @@ fn erase_move(hwnd: HWND, x: f32, y: f32) {
     }
 }
 
+/// Records the ink state captured when an eraser gesture started, once the
+/// gesture actually removed something, so one undo restores the whole gesture.
+fn commit_erase_snapshot(s: &mut AnnotateState) {
+    if let Some(snapshot) = s.erase_snapshot.take() {
+        s.history.record(snapshot);
+    }
+}
+
 fn erase_end() {
     with_state(|s| {
         s.erasing = false;
         s.erase_last = None;
+        s.erase_snapshot = None;
     });
 }
 
@@ -977,7 +1043,11 @@ fn clear_strokes() {
     let Ok(mut s) = shared.lock() else {
         return;
     };
-    s.strokes.clear();
+    if !s.strokes.is_empty() {
+        let snapshot = std::mem::take(&mut s.strokes);
+        s.history.record(snapshot);
+    }
+    s.erase_snapshot = None;
     s.current = None;
     rebuild_buffer(&mut s);
     let overlay = s.hwnd();
@@ -1133,6 +1203,10 @@ unsafe extern "system" fn overlay_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        // Drawing must not activate the overlay: activation moves the newly
+        // activated window to the top of the topmost band, which would bury
+        // the toolbar underneath the full-screen overlay.
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
@@ -1161,6 +1235,9 @@ unsafe extern "system" fn overlay_wnd_proc(
             if tool == ToolKind::Select {
                 return LRESULT(0);
             }
+            // Clicking the overlay activates it, which moves it to the top of
+            // the topmost band; raise the toolbar again once that is done.
+            raise_toolbar();
             let (x, y) = lparam_xy(lparam);
             unsafe {
                 SetCapture(hwnd);
@@ -1212,14 +1289,139 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_ACTIVATE => {
             let active = (wparam.0 & 0xFFFF) != 0;
             if active {
-                raise_toolbar();
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(hwnd),
+                        WM_APP_RAISE_TOOLBAR,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_APP_RAISE_TOOLBAR => {
+            raise_toolbar();
+            LRESULT(0)
         }
         WM_CLOSE => {
             stop_annotation();
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(points: &[(f32, f32)]) -> Stroke {
+        Stroke {
+            color: (255, 0, 0),
+            width_px: 6.0,
+            points: points.to_vec(),
+        }
+    }
+
+    /// Mirrors overlay_end: record the pre-stroke ink, then commit the stroke.
+    fn add_stroke(strokes: &mut Vec<Stroke>, history: &mut History, next: Stroke) {
+        history.record(strokes.clone());
+        strokes.push(next);
+    }
+
+    /// Mirrors clear_strokes: record the current ink, then drop it.
+    fn clear_strokes_in(strokes: &mut Vec<Stroke>, history: &mut History) {
+        if !strokes.is_empty() {
+            history.record(std::mem::take(strokes));
+        }
+    }
+
+    #[test]
+    fn undo_removes_last_pen_stroke() {
+        let mut strokes = Vec::new();
+        let mut history = History::default();
+        add_stroke(&mut strokes, &mut history, stroke(&[(0.0, 0.0), (5.0, 0.0)]));
+        add_stroke(&mut strokes, &mut history, stroke(&[(0.0, 9.0), (5.0, 9.0)]));
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0].points.len(), 2);
+        assert!(history.undo(&mut strokes));
+        assert!(strokes.is_empty());
+        assert!(!history.undo(&mut strokes));
+    }
+
+    #[test]
+    fn undo_restores_stroke_split_by_eraser() {
+        let mut strokes = vec![stroke(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)])];
+        let mut history = History::default();
+        history.record(strokes.clone());
+
+        assert!(erase_strokes(&mut strokes, 10.0, 0.0, 4.0));
+        assert_eq!(strokes.len(), 2, "eraser splits the stroke into pieces");
+
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0].points.len(), 3, "whole original stroke restored");
+    }
+
+    #[test]
+    fn undo_restores_strokes_removed_by_clear() {
+        let mut strokes = Vec::new();
+        let mut history = History::default();
+        add_stroke(&mut strokes, &mut history, stroke(&[(0.0, 0.0), (5.0, 0.0)]));
+        add_stroke(&mut strokes, &mut history, stroke(&[(0.0, 9.0), (5.0, 9.0)]));
+        clear_strokes_in(&mut strokes, &mut history);
+        assert!(strokes.is_empty());
+
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 2);
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 1);
+        assert!(history.undo(&mut strokes));
+        assert!(strokes.is_empty());
+    }
+
+    #[test]
+    fn undo_after_erase_then_draw_unwinds_in_order() {
+        let mut strokes = Vec::new();
+        let mut history = History::default();
+        add_stroke(
+            &mut strokes,
+            &mut history,
+            stroke(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]),
+        );
+
+        // One eraser gesture: snapshot at gesture start, recorded on first hit.
+        let mut pending = Some(strokes.clone());
+        assert!(erase_strokes(&mut strokes, 10.0, 0.0, 4.0));
+        if let Some(snapshot) = pending.take() {
+            history.record(snapshot);
+        }
+        assert!(!erase_strokes(&mut strokes, 10.0, 1.0, 4.0));
+        assert!(pending.is_none(), "gesture records a single snapshot");
+
+        add_stroke(&mut strokes, &mut history, stroke(&[(0.0, 9.0), (5.0, 9.0)]));
+
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 2, "undo removes only the new stroke");
+        assert!(history.undo(&mut strokes));
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0].points.len(), 3, "undo restores the erased ink");
+    }
+
+    #[test]
+    fn history_keeps_only_the_most_recent_snapshots() {
+        let mut strokes = Vec::new();
+        let mut history = History::default();
+        for i in 0..(UNDO_LIMIT + 5) {
+            add_stroke(&mut strokes, &mut history, stroke(&[(i as f32, 0.0)]));
+        }
+        let mut undone = 0;
+        while history.undo(&mut strokes) {
+            undone += 1;
+        }
+        assert_eq!(undone, UNDO_LIMIT);
+        assert_eq!(strokes.len(), 5);
     }
 }
