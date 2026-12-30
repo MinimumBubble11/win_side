@@ -72,11 +72,32 @@ public sealed partial class SidebarWindow : Window
         _store.Config.Edge = left ? "left" : "right";
         _store.Config.StartCollapsed = false;
         _store.Save();
+        // Coming back from collapsed state always lands on the default page (tools)
+        // scrolled to the top.
+        if (!_expanded)
+        {
+            _showSettings = false;
+            UpdateHeader();
+            ShowPage();
+        }
         _expanded = true;
         ApplyLayout(show: true);
         Native.ShowWindow(_hwnd, Native.SW_SHOW);
         Native.SetForegroundWindow(_hwnd);
+        ScrollToTop();
         App.Current.UpdateShell();
+    }
+
+    private void ScrollToTop()
+    {
+        try
+        {
+            PageScroll.ChangeView(null, 0, null, true);
+        }
+        catch
+        {
+            // ignore
+        }
     }
 
     public void Collapse()
@@ -104,7 +125,12 @@ public sealed partial class SidebarWindow : Window
         var isLeft = _store.Config.IsLeft;
         var width = Math.Max(120, (int)Math.Round(_store.Config.WidthDip * scale));
         var monitorRect = monitor.Monitor;
-        var height = Math.Max(160, (int)Math.Round(monitorRect.Height * 0.542));
+        var ratioHeight = Math.Max(160, (int)Math.Round(monitorRect.Height * 0.542));
+        // Make sure the teaching-tools and quick-tools cards are not clipped on
+        // small-DPI-height screens (e.g. 1920x1080 @150% = 720 dip tall); the
+        // system-status card below can still scroll.
+        var neededHeight = RequiredTopContentHeight(scale);
+        var height = Math.Min(monitor.Work.Height, Math.Max(ratioHeight, neededHeight));
         var maxTop = Math.Max(monitorRect.Top, monitorRect.Bottom - height);
         var top = Math.Clamp(monitorRect.Top + (monitorRect.Height - height) / 2, monitorRect.Top, maxTop);
         var x = isLeft ? monitorRect.Left : monitorRect.Right - width;
@@ -133,6 +159,36 @@ public sealed partial class SidebarWindow : Window
         CollapseIcon.Glyph = isLeft ? "\uE76B" : "\uE76C";
     }
 
+    /// <summary>
+    /// Pixel height needed to fully show the header, the first two cards of the
+    /// current page and the dock bar (the rest of the page stays scrollable).
+    /// </summary>
+    private int RequiredTopContentHeight(double scale)
+    {
+        try
+        {
+            var widthDip = _store.Config.WidthDip;
+            Root.Measure(new Windows.Foundation.Size(widthDip, double.PositiveInfinity));
+            var full = Root.DesiredSize.Height;
+            var avail = Math.Max(1, widthDip - 24); // ScrollViewer horizontal padding
+            double overflow = 0;
+            for (var i = 2; i < PageHost.Children.Count; i++)
+            {
+                if (PageHost.Children[i] is FrameworkElement extra)
+                {
+                    extra.Measure(new Windows.Foundation.Size(avail, double.PositiveInfinity));
+                    overflow += extra.DesiredSize.Height + PageHost.Spacing;
+                }
+            }
+            var neededDip = Math.Max(0, full - overflow);
+            return (int)Math.Ceiling(neededDip * scale);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     private void OnCollapseClick(object sender, RoutedEventArgs e) => Collapse();
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
@@ -140,6 +196,7 @@ public sealed partial class SidebarWindow : Window
         _showSettings = !_showSettings;
         UpdateHeader();
         ShowPage();
+        if (_expanded) ApplyLayout(show: true);
     }
 
     private void UpdateHeader()
@@ -207,6 +264,7 @@ public sealed partial class SidebarWindow : Window
     {
         if (_showSettings) BuildSettingsPage();
         else BuildToolsPage();
+        ScrollToTop();
     }
 
     // ---------- Page builders ----------

@@ -50,6 +50,17 @@ internal static class WindowHelper
         Native.SetWindowPos(hwnd, topmost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST, x, y, w, h, flags);
     }
 
+    /// <summary>
+    /// Moves the window synchronously (SetWindowPos) keeping size and z-order.
+    /// Used during drags: AppWindow.Move is applied asynchronously, which makes
+    /// pointer-relative drag positions oscillate on touch input.
+    /// </summary>
+    public static void MoveTo(IntPtr hwnd, int x, int y)
+    {
+        Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0,
+            Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+    }
+
     /// <summary>Rounds the inner side of a panel through the Rust core; the edge side stays square.</summary>
     public static void ApplyPanelRegion(IntPtr hwnd, int width, int height, int radius, bool roundLeft, bool roundRight)
     {

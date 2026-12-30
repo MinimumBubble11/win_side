@@ -23,18 +23,20 @@ public sealed class Config
         if (DockMode != "appbar" && DockMode != "overlay") DockMode = "overlay";
         WidthDip = Math.Clamp(double.IsFinite(WidthDip) ? WidthDip : 328, 288, 520);
         LeftEarY = Math.Clamp(double.IsFinite(LeftEarY) ? LeftEarY : 0.5, 0.05, 0.95);
-        RightEarY = Math.Clamp(double.IsFinite(RightEarY) ? RightEarY : 0.5, 0.05, 0.95);
+        // Both ears always sit at the same height.
+        RightEarY = LeftEarY;
     }
 
     public double EarY(bool left)
     {
-        return left ? LeftEarY : RightEarY;
+        return LeftEarY;
     }
 
     public void SetEarY(bool left, double y)
     {
         y = Math.Clamp(y, 0.05, 0.95);
-        if (left) LeftEarY = y; else RightEarY = y;
+        LeftEarY = y;
+        RightEarY = y;
     }
 }
 

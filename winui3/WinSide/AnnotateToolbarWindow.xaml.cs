@@ -26,9 +26,6 @@ public sealed partial class AnnotateToolbarWindow : Window
     private const double WindowHeightDip = 47;
     private const double IconDip = 13;
     private const double LabelDip = 6.5;
-    // Clear slider: 17 dp thumb, 63 dp travel (both scaled with the toolbar).
-    private const double ClearTravelDip = 63;
-    private const double ClearThumbDip = 17;
 
     private readonly record struct Item(int Code, string Glyph, string Label);
 
@@ -69,12 +66,14 @@ public sealed partial class AnnotateToolbarWindow : Window
     private bool _dragging;
     private bool _closing;
     private Point _pressPoint;
+    private Point _lastPoint;
+    private int _dragLeft;
+    private int _dragTop;
     private double _dragScale = 1.0;
     private Flyout? _paletteFlyout;
     private Flyout? _clearFlyout;
-    private Border? _clearFill;
-    private Border? _clearThumb;
-    private bool _clearDragging;
+    private Slider? _clearSlider;
+    private bool _clearResetting;
     private double _clearProgress;
     private double _scale = 1.0;
 
@@ -242,7 +241,11 @@ public sealed partial class AnnotateToolbarWindow : Window
         _tracking = true;
         _dragging = false;
         _pressPoint = pt.Position;
+        _lastPoint = pt.Position;
         _dragScale = Root.XamlRoot?.RasterizationScale ?? _scale;
+        Native.GetWindowRect(_hwnd, out var rc);
+        _dragLeft = rc.Left;
+        _dragTop = rc.Top;
         Root.CapturePointer(e.Pointer);
         UpdateVisuals();
     }
@@ -271,7 +274,7 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
         if (_dragging)
         {
-            DragToPointer(cur);
+            DragByPointer(cur);
             return;
         }
         if (_press < 0)
@@ -286,20 +289,23 @@ public sealed partial class AnnotateToolbarWindow : Window
     }
 
     /// <summary>
-    /// Moves the window from the pointer position reported by XAML (works for
-    /// touch and pen too, unlike GetCursorPos which stays on the last mouse pos).
+    /// Moves the window by the pointer movement since the previous event.
+    /// Pointer positions come from XAML (works for touch and pen, unlike
+    /// GetCursorPos) and the move is applied synchronously with SetWindowPos:
+    /// AppWindow.Move is asynchronous, which made the drag jitter on touch.
     /// </summary>
-    private void DragToPointer(Point cur)
+    private void DragByPointer(Point cur)
     {
-        Native.GetWindowRect(_hwnd, out var rc);
-        var x = rc.Left + (int)Math.Round((cur.X - _pressPoint.X) * _dragScale);
-        var y = rc.Top + (int)Math.Round((cur.Y - _pressPoint.Y) * _dragScale);
+        var dx = (int)Math.Round((cur.X - _lastPoint.X) * _dragScale);
+        var dy = (int)Math.Round((cur.Y - _lastPoint.Y) * _dragScale);
+        if (dx == 0 && dy == 0) return;
+        _lastPoint = cur;
         var monitor = MonitorHelper.Primary();
         var w = (int)Math.Round(WindowWidthDip * _scale);
         var h = (int)Math.Round(WindowHeightDip * _scale);
-        x = Math.Clamp(x, monitor.Work.Left, Math.Max(monitor.Work.Left, monitor.Work.Right - w));
-        y = Math.Clamp(y, monitor.Work.Top, Math.Max(monitor.Work.Top, monitor.Work.Bottom - h));
-        _appWindow.Move(new PointInt32(x, y));
+        _dragLeft = Math.Clamp(_dragLeft + dx, monitor.Work.Left, Math.Max(monitor.Work.Left, monitor.Work.Right - w));
+        _dragTop = Math.Clamp(_dragTop + dy, monitor.Work.Top, Math.Max(monitor.Work.Top, monitor.Work.Bottom - h));
+        WindowHelper.MoveTo(_hwnd, _dragLeft, _dragTop);
     }
 
     private void OnRootPointerReleased(object sender, PointerRoutedEventArgs e)
@@ -311,7 +317,7 @@ public sealed partial class AnnotateToolbarWindow : Window
         _dragging = false;
         Root.ReleasePointerCapture(e.Pointer);
         var pt = e.GetCurrentPoint(Root).Position;
-        if (wasDragging) DragToPointer(pt);
+        if (wasDragging) DragByPointer(pt);
         UpdateVisuals();
         if (pressed >= 0 && !wasDragging && HitIndex(pt) == pressed) Execute(pressed);
     }
@@ -483,7 +489,7 @@ public sealed partial class AnnotateToolbarWindow : Window
 
     private Flyout BuildClearFlyout()
     {
-        var panel = new StackPanel { Spacing = 6, Width = 136 };
+        var panel = new StackPanel { Spacing = 2, Width = 136 };
         panel.Children.Add(new TextBlock
         {
             Text = "滑动清屏",
@@ -492,46 +498,32 @@ public sealed partial class AnnotateToolbarWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
         });
 
-        var host = new Grid
+        // Native WinUI Slider: its built-in input handling copes with touch;
+        // our custom pointer-tracked slider jittered on the touch screen.
+        var slider = new Slider
         {
-            Width = ClearTravelDip + ClearThumbDip,
-            Height = ClearThumbDip + 6,
+            Minimum = 0,
+            Maximum = 100,
+            StepFrequency = 1,
+            Value = 0,
+            Width = 120,
+            Height = 28,
+            Margin = new Thickness(0, -2, 0, -2),
             HorizontalAlignment = HorizontalAlignment.Center,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+            IsThumbToolTipEnabled = false,
+            UseSystemFocusVisuals = false,
+            IsTabStop = false,
         };
-        var track = new Border
+        slider.ValueChanged += (_, e) =>
         {
-            Height = 6,
-            CornerRadius = new CornerRadius(3),
-            Background = Theme.Brush(Theme.Card),
-            BorderBrush = Theme.Brush(Theme.Border),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(ClearThumbDip / 2, 0, ClearThumbDip / 2, 0),
+            if (_clearResetting) return;
+            _clearProgress = Math.Clamp(e.NewValue / 100.0, 0, 1);
         };
-        var fill = new Border
-        {
-            Height = 6,
-            CornerRadius = new CornerRadius(3),
-            Background = Theme.Brush(Theme.AccentSoft),
-            VerticalAlignment = VerticalAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Left,
-        };
-        var thumb = new Border
-        {
-            Width = ClearThumbDip,
-            Height = ClearThumbDip,
-            CornerRadius = new CornerRadius(ClearThumbDip / 2),
-            Background = Theme.Brush(Theme.CardHover),
-            BorderBrush = Theme.Brush(Theme.Accent),
-            BorderThickness = new Thickness(1.5),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        host.Children.Add(track);
-        host.Children.Add(fill);
-        host.Children.Add(thumb);
-        panel.Children.Add(host);
+        slider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => FinishClearDrag()), true);
+        slider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => FinishClearDrag()), true);
+        _clearSlider = slider;
+        panel.Children.Add(slider);
+
         panel.Children.Add(new TextBlock
         {
             Text = "向右拖动滑块清空笔迹",
@@ -539,55 +531,6 @@ public sealed partial class AnnotateToolbarWindow : Window
             Foreground = Theme.Brush(Theme.Muted),
             HorizontalAlignment = HorizontalAlignment.Center,
         });
-
-        _clearFill = fill;
-        _clearThumb = thumb;
-
-        // Track the drag on the whole panel so the pointer can leave the host
-        // while the captured pointer still delivers moves. Positions come from the
-        // XAML pointer (relative to the slider host) so touch and pen work too,
-        // unlike GetCursorPos which only follows the mouse.
-        panel.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
-        panel.ManipulationMode = ManipulationModes.None;
-        panel.PointerPressed += (_, e) =>
-        {
-            _clearDragging = true;
-            panel.CapturePointer(e.Pointer);
-            UpdateClearFromX(e.GetCurrentPoint(host).Position.X);
-            e.Handled = true;
-        };
-        panel.PointerMoved += (_, e) =>
-        {
-            if (!_clearDragging) return;
-            var pt = e.GetCurrentPoint(host);
-            if (!pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
-            UpdateClearFromX(pt.Position.X);
-            e.Handled = true;
-        };
-        panel.PointerReleased += (_, e) =>
-        {
-            if (!_clearDragging) return;
-            _clearDragging = false;
-            UpdateClearFromX(e.GetCurrentPoint(host).Position.X);
-            panel.ReleasePointerCapture(e.Pointer);
-            var progress = _clearProgress;
-            ResetClearSlider();
-            if (progress >= 0.9)
-            {
-                RustCore.AnnotateClear();
-                RustCore.AnnotateSetTool(1);
-                _tool = 1;
-                UpdateVisuals();
-                _clearFlyout?.Hide();
-                FocusOverlay();
-            }
-        };
-        panel.PointerCaptureLost += (_, _) =>
-        {
-            if (!_clearDragging) return;
-            _clearDragging = false;
-            ResetClearSlider();
-        };
 
         var flyout = new Flyout
         {
@@ -603,31 +546,27 @@ public sealed partial class AnnotateToolbarWindow : Window
         return flyout;
     }
 
-    private void UpdateClearFromX(double x)
+    /// <summary>Called when the slider drag ends: clear the ink if dragged far enough.</summary>
+    private void FinishClearDrag()
     {
-        var progress = Math.Clamp((x - ClearThumbDip / 2) / ClearTravelDip, 0, 1);
-        SetClearProgress(progress);
+        var progress = _clearProgress;
+        ResetClearSlider();
+        if (progress < 0.9) return;
+        RustCore.AnnotateClear();
+        RustCore.AnnotateSetTool(1);
+        _tool = 1;
+        UpdateVisuals();
+        _clearFlyout?.Hide();
+        FocusOverlay();
     }
 
     private void ResetClearSlider()
     {
-        _clearDragging = false;
-        SetClearProgress(0);
-    }
-
-    private void SetClearProgress(double progress)
-    {
-        _clearProgress = progress;
-        if (_clearThumb is not null)
-        {
-            _clearThumb.Margin = new Thickness(progress * ClearTravelDip, 0, 0, 0);
-            _clearThumb.Background = Theme.Brush(progress > 0 ? Theme.Accent : Theme.CardHover);
-        }
-        if (_clearFill is not null)
-        {
-            _clearFill.Margin = new Thickness(ClearThumbDip / 2, 0, 0, 0);
-            _clearFill.Width = progress * ClearTravelDip;
-        }
+        _clearProgress = 0;
+        if (_clearSlider is null) return;
+        _clearResetting = true;
+        _clearSlider.Value = 0;
+        _clearResetting = false;
     }
 
     /// <summary>Places the toolbar near the docked edge, vertically centred.</summary>

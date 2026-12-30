@@ -22,7 +22,7 @@ public sealed partial class TimerWindow : Window
 {
     private const double WidthDip = 340;
     private const double HeightDip = 256;
-    private const string AlarmSoundPath = @"C:\Windows\Media\Alarm01.wav";
+    private const string AlarmSoundPath = @"C:\Windows\Media\Alarm02.wav";
     private const int AlarmTimeoutSeconds = 30;
 
     private readonly TimeWheelPicker _picker = new();
@@ -40,6 +40,9 @@ public sealed partial class TimerWindow : Window
     private bool _positioned;
     private bool _dragging;
     private Point _pressPoint;
+    private Point _lastPoint;
+    private int _dragLeft;
+    private int _dragTop;
     private double _dragScale = 1.0;
 
     public TimerWindow()
@@ -75,14 +78,21 @@ public sealed partial class TimerWindow : Window
         _appWindow!.Resize(new SizeInt32(w, h));
         WindowHelper.ApplyPanelRegion(_hwnd, w, h, (int)Math.Round(14 * monitor.Scale), true, true);
 
-        // Drag by header blank area. Pointer positions come from XAML so touch
-        // and pen dragging work too (GetCursorPos only tracks the mouse).
+        // Drag by header blank area: native caption region (the system moves the
+        // window, works for touch/pen and is perfectly smooth).
+        EnableNativeHeaderDrag(monitor.Scale, w);
+
+        // Fallback pointer drag in case the caption region is not available.
         DragArea.PointerPressed += (_, e) =>
         {
             _dragging = true;
             DragArea.CapturePointer(e.Pointer);
             _pressPoint = e.GetCurrentPoint(Root).Position;
+            _lastPoint = _pressPoint;
             _dragScale = Root.XamlRoot?.RasterizationScale ?? MonitorHelper.Primary().Scale;
+            Native.GetWindowRect(_hwnd, out var rc);
+            _dragLeft = rc.Left;
+            _dragTop = rc.Top;
             e.Handled = true;
         };
         DragArea.PointerMoved += (_, e) =>
@@ -91,10 +101,13 @@ public sealed partial class TimerWindow : Window
             var pt = e.GetCurrentPoint(Root);
             if (!pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
             var cur = pt.Position;
-            Native.GetWindowRect(_hwnd, out var rc);
-            var x = rc.Left + (int)Math.Round((cur.X - _pressPoint.X) * _dragScale);
-            var y = rc.Top + (int)Math.Round((cur.Y - _pressPoint.Y) * _dragScale);
-            _appWindow?.Move(new PointInt32(x, y));
+            var dx = (int)Math.Round((cur.X - _lastPoint.X) * _dragScale);
+            var dy = (int)Math.Round((cur.Y - _lastPoint.Y) * _dragScale);
+            if (dx == 0 && dy == 0) return;
+            _lastPoint = cur;
+            _dragLeft += dx;
+            _dragTop += dy;
+            WindowHelper.MoveTo(_hwnd, _dragLeft, _dragTop);
         };
         DragArea.PointerReleased += (_, e) =>
         {
@@ -102,6 +115,30 @@ public sealed partial class TimerWindow : Window
             DragArea.ReleasePointerCapture(e.Pointer);
         };
         DragArea.PointerCaptureLost += (_, _) => _dragging = false;
+    }
+
+    /// <summary>
+    /// Marks the header (everything left of the close button) as a native
+    /// window caption so the system handles dragging.
+    /// </summary>
+    private void EnableNativeHeaderDrag(double scale, int widthPx)
+    {
+        try
+        {
+            // Root padding: top 10 dp; DragArea height: 40 dp.
+            var headerHeight = (int)Math.Round(50 * scale);
+            // Right padding 14 dp + close button 36 dp + a little slack.
+            var closeWidth = (int)Math.Round(52 * scale);
+            var captionWidth = Math.Max(1, widthPx - closeWidth);
+            var source = Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(_appWindow!.Id);
+            source.SetRegionRects(
+                Microsoft.UI.Input.NonClientRegionKind.Caption,
+                [new RectInt32(0, 0, captionWidth, headerHeight)]);
+        }
+        catch
+        {
+            // Older systems: fall back to the XAML pointer drag above.
+        }
     }
 
     public void Toggle()

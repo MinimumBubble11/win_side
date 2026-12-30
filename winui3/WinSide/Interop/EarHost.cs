@@ -27,6 +27,9 @@ internal sealed class EarHost : IDisposable
     private int _hitWidth;
     private int _hitHeight;
     private float _scale = 1f;
+    private MonitorInfo _monitor;
+    private bool _leftVisible;
+    private bool _rightVisible;
 
     public EarHost(ConfigStore store, Action<bool> onExpand)
     {
@@ -58,6 +61,9 @@ internal sealed class EarHost : IDisposable
 
     public void Update(MonitorInfo monitor, bool leftVisible, bool rightVisible)
     {
+        _monitor = monitor;
+        _leftVisible = leftVisible;
+        _rightVisible = rightVisible;
         var scale = monitor.Scale;
         _scale = (float)scale;
         // Slim capsule: 1/5 of the old 28 dp width, then +15% wider and 1/6 shorter.
@@ -148,6 +154,13 @@ internal sealed class EarHost : IDisposable
                         var top = Math.Clamp(host._dragStartTop + (cur.Y - host._dragStartCursor.Y), minTop, maxTop);
                         Native.GetWindowRect(hwnd, out var wrMove);
                         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, wrMove.Left, top, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
+                        // Keep the opposite ear at the same height while dragging.
+                        var sibling = hwnd == host._left ? host._right : host._left;
+                        if (Native.IsWindowVisible(sibling))
+                        {
+                            Native.GetWindowRect(sibling, out var wrSib);
+                            Native.SetWindowPos(sibling, Native.HWND_TOPMOST, wrSib.Left, top, 0, 0, Native.SWP_NOACTIVATE | Native.SWP_NOSIZE);
+                        }
                     }
                 }
                 return IntPtr.Zero;
@@ -164,6 +177,8 @@ internal sealed class EarHost : IDisposable
                         var ratio = (center - monitor.Work.Top) / Math.Max(1, monitor.Work.Height);
                         host._store.Config.SetEarY(left, ratio);
                         host._store.Save();
+                        // Both ears share the same height; reposition the other one too.
+                        host.Update(host._monitor, host._leftVisible, host._rightVisible);
                     }
                     else
                     {
