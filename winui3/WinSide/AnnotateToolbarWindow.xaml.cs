@@ -21,6 +21,7 @@ public sealed partial class AnnotateToolbarWindow : Window
     // 0.85 (first pass) * 0.7 (another 30% smaller) of the 60 dp button /
     // 420x76 dp toolbar design units.
     private const double ButtonDip = 36;
+    private const double ButtonGapDip = 5; // must match ButtonStack Spacing in XAML
     private const double CornerDip = 8;
     private const double WindowWidthDip = 209;
     private const double WindowHeightDip = 47;
@@ -584,6 +585,43 @@ public sealed partial class AnnotateToolbarWindow : Window
         var x = leftEdge ? monitor.Work.Left + margin : monitor.Work.Right - w - margin;
         var y = monitor.Work.Top + (workHeight - h) / 2;
         Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+        EnableNativeDragRegions(w, h);
+    }
+
+    /// <summary>
+    /// Marks the toolbar surface as a native window caption so the system drags
+    /// the window (smooth with touch/pen too), while the five button tiles are
+    /// "passthrough" regions so they still receive XAML clicks. Dragging from a
+    /// button itself keeps using the pointer-based drag in this window.
+    /// </summary>
+    private void EnableNativeDragRegions(int w, int h)
+    {
+        try
+        {
+            var source = Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(_appWindow.Id);
+            source.SetRegionRects(
+                Microsoft.UI.Input.NonClientRegionKind.Caption,
+                [new RectInt32(0, 0, w, h)]);
+
+            var total = Items.Length * ButtonDip + (Items.Length - 1) * ButtonGapDip;
+            var left0 = (WindowWidthDip - total) / 2.0;
+            var top = (WindowHeightDip - ButtonDip) / 2.0;
+            var rects = new RectInt32[Items.Length];
+            for (var i = 0; i < Items.Length; i++)
+            {
+                var x = left0 + i * (ButtonDip + ButtonGapDip);
+                rects[i] = new RectInt32(
+                    (int)Math.Round(x * _scale),
+                    (int)Math.Round(top * _scale),
+                    (int)Math.Round(ButtonDip * _scale),
+                    (int)Math.Round(ButtonDip * _scale));
+            }
+            source.SetRegionRects(Microsoft.UI.Input.NonClientRegionKind.Passthrough, rects);
+        }
+        catch
+        {
+            // Older systems: the XAML pointer drag below handles the whole window.
+        }
     }
 
     public void Shutdown()
