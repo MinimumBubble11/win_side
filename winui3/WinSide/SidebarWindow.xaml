@@ -22,7 +22,7 @@
                                Foreground="{StaticResource AppMutedBrush}" />
                 </StackPanel>
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Top">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0" VerticalAlignment="Center">
                 <Button x:Name="SettingsButton" Height="36" Padding="10,0" CornerRadius="10"
                         Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
                         Click="OnSettingsClick">
