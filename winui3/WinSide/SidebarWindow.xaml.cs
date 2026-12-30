@@ -2,6 +2,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using WinSide.Interop;
 using WinSide.Services;
@@ -11,6 +12,9 @@ namespace WinSide;
 
 public sealed partial class SidebarWindow : Window
 {
+    // Same feedback the Windows volume flyout plays after a volume change.
+    private const string VolumeFeedbackSoundPath = @"C:\Windows\Media\Windows Background.wav";
+
     private readonly ConfigStore _store;
     private readonly SystemMonitor _monitor = new();
     private readonly AppBarInterop _appbar;
@@ -23,6 +27,7 @@ public sealed partial class SidebarWindow : Window
     private bool _syncingSliders;
     private bool _slidersReady;
     private bool _muted;
+    private bool _volumeChanged;
 
     private ProgressBar? _cpuBar, _memBar, _diskBar;
     private TextBlock? _cpuText, _memText, _diskText;
@@ -42,6 +47,7 @@ public sealed partial class SidebarWindow : Window
         ShowPage();
         UpdateHeader();
         InitSliders();
+        WireVolumeFeedback();
         UpdateClock();
         _tick.Tick += (_, _) =>
         {
@@ -237,6 +243,7 @@ public sealed partial class SidebarWindow : Window
     private void OnVolumeChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (!_slidersReady || _syncingSliders) return;
+        _volumeChanged = true;
         RustCore.SetVolume((float)(e.NewValue / 100.0));
         if (e.NewValue > 0 && _muted)
         {
@@ -252,6 +259,24 @@ public sealed partial class SidebarWindow : Window
         if (!RustCore.SetMute(target)) return;
         _muted = target;
         UpdateVolumeVisuals();
+    }
+
+    /// <summary>Plays the volume feedback sound once the slider is let go, like the Windows volume flyout.</summary>
+    private void WireVolumeFeedback()
+    {
+        VolumeSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => FinishVolumeDrag()), true);
+        VolumeSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => FinishVolumeDrag()), true);
+    }
+
+    private void FinishVolumeDrag()
+    {
+        if (!_volumeChanged) return;
+        _volumeChanged = false;
+        if (!System.IO.File.Exists(VolumeFeedbackSoundPath)) return;
+        Native.PlaySound(
+            VolumeFeedbackSoundPath,
+            IntPtr.Zero,
+            Native.SND_FILENAME | Native.SND_ASYNC | Native.SND_NODEFAULT);
     }
 
     private void UpdateVolumeVisuals()
