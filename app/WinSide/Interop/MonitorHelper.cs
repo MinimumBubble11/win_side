@@ -50,6 +50,21 @@ internal static class WindowHelper
             || enabled != 0;
     }
 
+    /// <summary>
+    /// Shows or hides a window with the system window animation (fade, 180 ms).
+    /// Falls back to a plain ShowWindow when animations are disabled or the
+    /// system refuses to animate the window.
+    /// </summary>
+    public static void ShowWithFade(IntPtr hwnd, bool show, int milliseconds = 180)
+    {
+        var flags = show ? Native.AW_BLEND : Native.AW_BLEND | Native.AW_HIDE;
+        if (AnimationsEnabled() && Native.AnimateWindow(hwnd, (uint)milliseconds, flags))
+        {
+            return;
+        }
+        Native.ShowWindow(hwnd, show ? Native.SW_SHOWNOACTIVATE : Native.SW_HIDE);
+    }
+
     public static void Position(IntPtr hwnd, int x, int y, int w, int h, bool topmost = true, bool show = true)    {
         var flags = Native.SWP_NOACTIVATE;
         if (show) flags |= Native.SWP_SHOWWINDOW;

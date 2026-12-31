@@ -159,7 +159,7 @@ public sealed partial class TimerWindow : Window
             var y = monitor.Work.Top + (monitor.Work.Height - h) / 2 - monitor.Work.Height / 12;
             Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
         }
-        Native.ShowWindow(_hwnd, Native.SW_SHOWNOACTIVATE);
+        WindowHelper.ShowWithFade(_hwnd, true);
         if (!_tick.IsEnabled) _tick.Start();
     }
 
@@ -167,7 +167,7 @@ public sealed partial class TimerWindow : Window
     {
         _tick.Stop();
         StopAlarm();
-        Native.ShowWindow(_hwnd, Native.SW_HIDE);
+        WindowHelper.ShowWithFade(_hwnd, false);
     }
 
     private TimeSpan Elapsed => _accumulated + (_startedAt is { } s ? DateTime.UtcNow - s : TimeSpan.Zero);

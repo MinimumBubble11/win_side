@@ -650,12 +650,16 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
     }
 
+    /// <summary>Shows the toolbar with the system window animation (fade in).</summary>
+    public void ShowWithAnimation() => WindowHelper.ShowWithFade(_hwnd, true);
+
     public void Shutdown()
     {
         if (_closing) return;
         _closing = true;
         _paletteFlyout?.Hide();
         _clearFlyout?.Hide();
+        WindowHelper.ShowWithFade(_hwnd, false);
         try
         {
             Close();

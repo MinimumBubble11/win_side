@@ -170,6 +170,7 @@ public partial class App : Application
     {
         _annotateToolbar ??= new AnnotateToolbarWindow();
         _annotateToolbar.ShowFor(_annotateLeft);
+        _annotateToolbar.ShowWithAnimation();
         _annotateToolbar.Activate();
         // Hand keyboard focus back to the overlay and keep the toolbar on top of it.
         RustCore.AnnotateFocus();
