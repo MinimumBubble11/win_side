@@ -1,16 +1,16 @@
-# WinSide（WinUI 3 试验版）
+# WinSide 主程序（WinUI 3）
 
-Rust 版之外的 WinUI 3 版本：原生触控控件 + Fluent 深色界面，核心能力由 Rust 库提供。
+WinSide 的主实现：原生触控控件 + Fluent 深色界面，系统底层能力由 Rust 核心库提供。
 
 ## 技术栈
 
 - .NET 8 + Windows App SDK 1.6（WinUI 3，非打包自包含）
-- **Rust 核心库** [`winside-core`](../winside-core/)（`winside_core.dll`）：系统监控、音量/静音、BitBlt 截屏、AppBar 工作区占位、`SetWindowRgn` 圆角、小耳朵胶囊绘制、托盘/单实例/开机自启、实时透明批注，通过 C ABI + C# P/Invoke 调用
+- **Rust 核心库** [`core/`](../core/)（crate `winside-core`，产物 `winside_core.dll`）：系统监控、音量/静音、BitBlt 截屏、AppBar 工作区占位、`SetWindowRgn` 圆角、小耳朵胶囊绘制、托盘/单实例/开机自启、实时透明批注，通过 C ABI + C# P/Invoke 调用
 - 其余 Win32 P/Invoke：小耳朵窗口、窗口定位/DPI 查询
 
-## Rust 核心库（方案 A：DLL 桥接）
+## Rust 核心库（DLL 桥接）
 
-`winside-core` 是独立 Rust `cdylib`，导出稳定 C ABI（见 [winside_core.h](../winside-core/winside_core.h)）：
+`core/`（crate 名 `winside-core`）是独立 Rust `cdylib`，导出稳定 C ABI（见 [winside_core.h](../core/winside_core.h)）：
 
 | 导出函数 | 用途 |
 |---|---|
@@ -47,7 +47,7 @@ Rust 版之外的 WinUI 3 版本：原生触控控件 + Fluent 深色界面，�
 需要 .NET 8 SDK（`dotnet --version` 可用）。本机若没有全局 SDK，可用 `dotnet-install.ps1` 安装到用户目录。
 
 ```powershell
-cd winui3
+cd app
 dotnet build WinSide\WinSide.csproj -c Debug
 .\WinSide\bin\x64\Debug\net8.0-windows10.0.19041.0\win-x64\WinSide.exe
 ```
@@ -55,7 +55,8 @@ dotnet build WinSide\WinSide.csproj -c Debug
 说明：
 
 - `WinSide.csproj` 设置了 `EnableMsixTooling=true` + `WindowsAppSDKSelfContained=true` + `WindowsPackageType=None`，确保只装 .NET SDK（没有 Visual Studio UWP 工作负载）时也能生成 `resources.pri` 并自包含运行。
-- `winui3/NuGet.Config` 显式指向 nuget.org（本机全局 NuGet 源为空）。
+- `app/NuGet.Config` 显式指向 nuget.org（本机全局 NuGet 源为空）。
+- 仓库根目录的 `WinSide.sln` 直接引用 `app/WinSide/WinSide.csproj`，可在 Visual Studio / VS Code 中打开。
 
 ## 已知问题与处理
 

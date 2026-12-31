@@ -2,8 +2,8 @@
 .vscode/
 *.rs.bk
 *.pdb
-/winui3/**/bin/
-/winui3/**/obj/
-/winui3/.vs/
-/winside-core/target/
+/app/**/bin/
+/app/**/obj/
+/app/.vs/
+/core/target/
 /dist/publish/

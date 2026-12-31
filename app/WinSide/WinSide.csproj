@@ -23,7 +23,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.6.250602001" />
-    <None Include="$(MSBuildProjectDirectory)\..\..\winside-core\target\release\winside_core.dll"
+    <None Include="$(MSBuildProjectDirectory)\..\..\core\target\release\winside_core.dll"
           Link="winside_core.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" />
@@ -31,10 +31,10 @@
 
   <!-- Build the Rust core library and place winside_core.dll next to WinSide.exe. -->
   <Target Name="BuildRustCore" BeforeTargets="BeforeBuild">
-    <Exec Command="cargo build --release --manifest-path &quot;$(MSBuildProjectDirectory)\..\..\winside-core\Cargo.toml&quot;" />
+    <Exec Command="cargo build --release --manifest-path &quot;$(MSBuildProjectDirectory)\..\..\core\Cargo.toml&quot;" />
   </Target>
   <Target Name="CopyRustCore" AfterTargets="Build">
-    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\winside-core\target\release\winside_core.dll"
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\..\core\target\release\winside_core.dll"
           DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 </Project>

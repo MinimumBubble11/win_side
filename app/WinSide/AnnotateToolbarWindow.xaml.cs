@@ -78,7 +78,7 @@ public sealed partial class AnnotateToolbarWindow : Window
     public AnnotateToolbarWindow()
     {
         InitializeComponent();
-        // Must match TOOLBAR_TITLE in winside-core/src/annotate.rs.
+        // Must match TOOLBAR_TITLE in core/src/annotate.rs.
         Title = "WinSide 批注工具";
         BuildButtons();
 

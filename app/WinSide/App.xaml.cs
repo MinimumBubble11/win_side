@@ -9,7 +9,7 @@ namespace WinSide;
 
 public partial class App : Application
 {
-    // Must match the CMD_* constants in winside-core/src/tray.rs.
+    // Must match the CMD_* constants in core/src/tray.rs.
     private const int CmdToggle = 1;
     private const int CmdExpand = 2;
     private const int CmdCollapse = 3;

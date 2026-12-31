@@ -17,7 +17,7 @@ Get-Process -Name "WinSide" -ErrorAction SilentlyContinue | ForEach-Object {
 Start-Sleep -Milliseconds 500
 
 if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
-& $dotnet publish (Join-Path $root "winui3\WinSide\WinSide.csproj") `
+& $dotnet publish (Join-Path $root "app\WinSide\WinSide.csproj") `
     -c $Configuration -r win-x64 --self-contained true `
     -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
     -o $publishDir -v minimal
