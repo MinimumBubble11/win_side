@@ -14,6 +14,7 @@ public sealed partial class SidebarWindow : Window
 {
     // Same feedback the Windows volume flyout plays after a volume change.
     private const string VolumeFeedbackSoundPath = @"C:\Windows\Media\Windows Background.wav";
+    private const int SlideMs = 200;
 
     private readonly ConfigStore _store;
     private readonly SystemMonitor _monitor = new();
@@ -28,6 +29,16 @@ public sealed partial class SidebarWindow : Window
     private bool _slidersReady;
     private bool _muted;
     private bool _volumeChanged;
+
+    // Last geometry computed by ApplyLayout, used by the slide animation.
+    private int _barX, _barTop, _barW, _barH;
+    private bool _barTopmost;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _slideTimer;
+    private System.Diagnostics.Stopwatch? _slideClock;
+    private int _slideFromX, _slideToX, _slideY, _slideW, _slideH, _slideMs;
+    private bool _slideTopmost;
+    private Action? _slideDone;
+    private EventHandler<object>? _slideReadyHandler;
 
     private ProgressBar? _cpuBar, _memBar, _diskBar;
     private TextBlock? _cpuText, _memText, _diskText;
@@ -78,6 +89,7 @@ public sealed partial class SidebarWindow : Window
         _store.Config.Edge = left ? "left" : "right";
         _store.Config.StartCollapsed = false;
         _store.Save();
+        var wasExpanded = _expanded;
         // Coming back from collapsed state always lands on the default page (tools)
         // scrolled to the top.
         if (!_expanded)
@@ -87,11 +99,89 @@ public sealed partial class SidebarWindow : Window
             ShowPage();
         }
         _expanded = true;
-        ApplyLayout(show: true);
-        Native.ShowWindow(_hwnd, Native.SW_SHOW);
+        ApplyLayout(show: false);
+        if (!wasExpanded && WindowHelper.AnimationsEnabled())
+        {
+            // Pop out from the docked screen edge.
+            var monitor = MonitorHelper.Primary();
+            var startX = IsLeft ? monitor.Monitor.Left - _barW : monitor.Monitor.Right;
+            WindowHelper.Position(_hwnd, startX, _barTop, _barW, _barH, _barTopmost, show: true);
+            Native.SetForegroundWindow(_hwnd);
+            ScrollToTop();
+            App.Current.UpdateShell();
+            StartSlideWhenRendered(startX, _barX, _barTop, _barW, _barH, _barTopmost, SlideMs, null);
+            return;
+        }
+        WindowHelper.Position(_hwnd, _barX, _barTop, _barW, _barH, _barTopmost, show: true);
         Native.SetForegroundWindow(_hwnd);
         ScrollToTop();
         App.Current.UpdateShell();
+    }
+
+    /// <summary>
+    /// Waits for the panel to render a frame at its off-screen start position
+    /// before sliding, so it slides in with its content instead of as an empty
+    /// black rectangle.
+    /// </summary>
+    private void StartSlideWhenRendered(int fromX, int toX, int y, int w, int h, bool topmost, int milliseconds, Action? done)
+    {
+        StopSlide();
+        var frames = 0;
+        EventHandler<object>? handler = null;
+        handler = (_, _) =>
+        {
+            if (++frames < 2) return;
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= handler;
+            _slideReadyHandler = null;
+            StartSlide(fromX, toX, y, w, h, topmost, milliseconds, done);
+        };
+        _slideReadyHandler = handler;
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += handler;
+    }
+
+    /// <summary>Slides the window horizontally with an ease-out curve, then runs <paramref name="done"/>.</summary>
+    private void StartSlide(int fromX, int toX, int y, int w, int h, bool topmost, int milliseconds, Action? done)
+    {
+        StopSlide();
+        _slideFromX = fromX;
+        _slideToX = toX;
+        _slideY = y;
+        _slideW = w;
+        _slideH = h;
+        _slideTopmost = topmost;
+        _slideMs = Math.Max(1, milliseconds);
+        _slideDone = done;
+        _slideClock = System.Diagnostics.Stopwatch.StartNew();
+        _slideTimer ??= DispatcherQueue.CreateTimer();
+        _slideTimer.Interval = TimeSpan.FromMilliseconds(15);
+        _slideTimer.Tick -= OnSlideTick;
+        _slideTimer.Tick += OnSlideTick;
+        _slideTimer.Start();
+    }
+
+    private void OnSlideTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        var t = Math.Clamp(_slideClock!.ElapsedMilliseconds / (double)_slideMs, 0, 1);
+        var eased = 1 - Math.Pow(1 - t, 3);
+        var x = (int)Math.Round(_slideFromX + (_slideToX - _slideFromX) * eased);
+        WindowHelper.Position(_hwnd, x, _slideY, _slideW, _slideH, _slideTopmost, show: true);
+        if (t < 1) return;
+        var done = _slideDone;
+        StopSlide();
+        done?.Invoke();
+    }
+
+    /// <summary>Stops a running slide without running its completion action.</summary>
+    private void StopSlide()
+    {
+        if (_slideReadyHandler is { } pending)
+        {
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= pending;
+            _slideReadyHandler = null;
+        }
+        _slideTimer?.Stop();
+        _slideClock = null;
+        _slideDone = null;
     }
 
     private void ScrollToTop()
@@ -106,11 +196,31 @@ public sealed partial class SidebarWindow : Window
         }
     }
 
-    public void Collapse()
+    public void Collapse() => Collapse(animate: true);
+
+    /// <summary>Collapses the sidebar; when animating it slides off the screen edge first.</summary>
+    public void Collapse(bool animate)
     {
         _expanded = false;
         _store.Config.StartCollapsed = true;
         _store.Save();
+        StopSlide();
+        if (animate && WindowHelper.AnimationsEnabled() && Native.IsWindowVisible(_hwnd) && _barW > 0)
+        {
+            var monitor = MonitorHelper.Primary();
+            var endX = IsLeft ? monitor.Monitor.Left - _barW : monitor.Monitor.Right;
+            Native.GetWindowRect(_hwnd, out var rc);
+            if (rc.Left != endX)
+            {
+                StartSlide(rc.Left, endX, rc.Top, rc.Width, rc.Height, _barTopmost, SlideMs, FinishCollapse);
+                return;
+            }
+        }
+        FinishCollapse();
+    }
+
+    private void FinishCollapse()
+    {
         _appbar.Remove();
         Native.ShowWindow(_hwnd, Native.SW_HIDE);
         App.Current.UpdateShell();
@@ -119,6 +229,7 @@ public sealed partial class SidebarWindow : Window
     /// <summary>Removes the AppBar and hides the window without touching the saved state.</summary>
     public void Shutdown()
     {
+        StopSlide();
         _appbar.Remove();
         _tick.Stop();
         Native.ShowWindow(_hwnd, Native.SW_HIDE);
@@ -126,6 +237,7 @@ public sealed partial class SidebarWindow : Window
 
     public void ApplyLayout(bool show)
     {
+        StopSlide();
         var monitor = MonitorHelper.Primary();
         var scale = monitor.Scale;
         var isLeft = _store.Config.IsLeft;
@@ -160,6 +272,11 @@ public sealed partial class SidebarWindow : Window
         }
 
         var overlay = !_store.Config.IsAppBar;
+        _barX = x;
+        _barTop = top;
+        _barW = width;
+        _barH = height;
+        _barTopmost = overlay;
         WindowHelper.Position(_hwnd, x, top, width, height, topmost: overlay, show: show && _expanded);
         WindowHelper.ApplyPanelRegion(_hwnd, width, height, (int)Math.Round(16 * scale), !isLeft, isLeft);
         CollapseIcon.Glyph = isLeft ? "\uE76B" : "\uE76C";

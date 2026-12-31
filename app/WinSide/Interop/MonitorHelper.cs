@@ -43,8 +43,14 @@ internal static class MonitorHelper
 
 internal static class WindowHelper
 {
-    public static void Position(IntPtr hwnd, int x, int y, int w, int h, bool topmost = true, bool show = true)
+    /// <summary>True when Windows is configured to play window/UI animations.</summary>
+    public static bool AnimationsEnabled()
     {
+        return !Native.SystemParametersInfo(Native.SPI_GETCLIENTAREAANIMATION, 0, out var enabled, 0)
+            || enabled != 0;
+    }
+
+    public static void Position(IntPtr hwnd, int x, int y, int w, int h, bool topmost = true, bool show = true)    {
         var flags = Native.SWP_NOACTIVATE;
         if (show) flags |= Native.SWP_SHOWWINDOW;
         Native.SetWindowPos(hwnd, topmost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST, x, y, w, h, flags);

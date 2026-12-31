@@ -153,7 +153,7 @@ public partial class App : Application
         _wasExpandedBeforeAnnotation = _sidebar.IsExpanded;
         _annotateLeft = _sidebar.IsLeft;
         _inAnnotation = true;
-        if (_sidebar.IsExpanded) _sidebar.Collapse();
+        if (_sidebar.IsExpanded) _sidebar.Collapse(animate: false);
         UpdateShell();
         await Task.Delay(160);
 
