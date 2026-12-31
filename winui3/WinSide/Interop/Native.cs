@@ -36,9 +36,19 @@ public static class Native
     public const int WM_MOUSEMOVE = 0x0200;
     public const int WM_LBUTTONDOWN = 0x0201;
     public const int WM_LBUTTONUP = 0x0202;
+    public const int WM_CAPTURECHANGED = 0x0215;
+    public const int WM_NCMOUSEMOVE = 0x00A0;
+    public const int WM_NCLBUTTONDOWN = 0x00A1;
+    public const int WM_NCLBUTTONUP = 0x00A2;
+    public const int WM_NCLBUTTONDBLCLK = 0x00A3;
+    public const int WM_NCMOUSELEAVE = 0x02A2;
     public const int WM_MOUSELEAVE = 0x02A3;
     public const int WM_DPICHANGED = 0x02E0;
     public const int WM_APP = 0x8000;
+
+    public const int HTCAPTION = 2;
+    public const int SM_CXDRAG = 68;
+    public const int SM_CYDRAG = 69;
 
     public const int CS_HREDRAW = 0x0002;
     public const int CS_VREDRAW = 0x0001;
@@ -70,6 +80,8 @@ public static class Native
     public const uint CAPTUREBLT = 0x40000000;
 
     public delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    public delegate IntPtr SubclassProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr id, IntPtr data);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT
@@ -149,6 +161,7 @@ public static class Native
     }
 
     public const uint TME_LEAVE = 0x00000002;
+    public const uint TME_NONCLIENT = 0x00000010;
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -270,6 +283,21 @@ public static class Native
 
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int index, IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool ScreenToClient(IntPtr hWnd, ref POINT pt);
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    public static extern bool SetWindowSubclass(IntPtr hWnd, SubclassProc proc, IntPtr id, IntPtr data);
+
+    [DllImport("comctl32.dll", SetLastError = true)]
+    public static extern bool RemoveWindowSubclass(IntPtr hWnd, SubclassProc proc, IntPtr id);
+
+    [DllImport("comctl32.dll")]
+    public static extern IntPtr DefSubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);

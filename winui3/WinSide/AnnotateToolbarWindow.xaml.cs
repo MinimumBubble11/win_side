@@ -63,14 +63,11 @@ public sealed partial class AnnotateToolbarWindow : Window
     private int _widthIndex;
     private int _hover = -1;
     private int _press = -1;
-    private bool _tracking;
-    private bool _dragging;
     private bool _closing;
-    private Point _pressPoint;
-    private Point _lastPoint;
-    private int _dragLeft;
-    private int _dragTop;
-    private double _dragScale = 1.0;
+    private readonly Native.SubclassProc _subclassProc;
+    private RectInt32[] _buttonRects = [];
+    private Native.POINT _pressScreen;
+    private bool _nativeMove;
     private Flyout? _paletteFlyout;
     private Flyout? _clearFlyout;
     private Slider? _clearSlider;
@@ -104,22 +101,9 @@ public sealed partial class AnnotateToolbarWindow : Window
         if (_tool < 0) _tool = 1;
         UpdateVisuals();
 
-        Root.PointerPressed += OnRootPointerPressed;
-        Root.PointerMoved += OnRootPointerMoved;
-        Root.PointerReleased += OnRootPointerReleased;
-        Root.PointerExited += (_, _) =>
-        {
-            if (_press >= 0) return;
-            _hover = -1;
-            UpdateVisuals();
-        };
-        Root.PointerCaptureLost += (_, _) =>
-        {
-            _press = -1;
-            _tracking = false;
-            _dragging = false;
-            UpdateVisuals();
-        };
+        _subclassProc = WindowSubclassProc;
+        Native.SetWindowSubclass(_hwnd, _subclassProc, 1, IntPtr.Zero);
+
         Root.KeyDown += (_, e) =>
         {
             if (e.Key == Windows.System.VirtualKey.Escape)
@@ -130,6 +114,7 @@ public sealed partial class AnnotateToolbarWindow : Window
         };
         Closed += (_, _) =>
         {
+            Native.RemoveWindowSubclass(_hwnd, _subclassProc, 1);
             if (!_closing) RustCore.AnnotateStop();
         };
     }
@@ -222,105 +207,147 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
     }
 
-    private int HitIndex(Point pt)
+    /// <summary>
+    /// The whole toolbar surface is a native window caption, so the system drags
+    /// it from anywhere (smooth with touch/pen). Button clicks are picked up here
+    /// from the non-client mouse messages; once the press moves past the system
+    /// drag threshold it is handed to the native window-move loop, which makes a
+    /// drag started on a button behave exactly like a drag on the caption.
+    /// </summary>
+    private IntPtr WindowSubclassProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr id, IntPtr data)
     {
-        for (var i = 0; i < _cards.Length; i++)
+        switch (msg)
         {
-            var card = _cards[i];
-            var bounds = card
-                .TransformToVisual(Root)
-                .TransformBounds(new Rect(0, 0, card.ActualWidth, card.ActualHeight));
-            if (bounds.Contains(pt)) return i;
+            case Native.WM_NCLBUTTONDOWN:
+            case Native.WM_NCLBUTTONDBLCLK:
+            {
+                if (_nativeMove) return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+                var p = LParamPoint(lParam);
+                var index = HitButton(p);
+                if (index < 0) return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+                _press = index;
+                _pressScreen = p;
+                Native.SetCapture(hwnd);
+                UpdateVisuals();
+                return IntPtr.Zero;
+            }
+            case Native.WM_LBUTTONUP:
+            case Native.WM_NCLBUTTONUP:
+            {
+                if (_press < 0) return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+                var p = ScreenPoint(hwnd, msg, lParam);
+                var pressed = _press;
+                _press = -1;
+                _hover = -1;
+                Native.ReleaseCapture();
+                UpdateVisuals();
+                if (HitButton(p) == pressed)
+                {
+                    DispatcherQueue.TryEnqueue(() => Execute(pressed));
+                }
+                return IntPtr.Zero;
+            }
+            case Native.WM_MOUSEMOVE:
+            case Native.WM_NCMOUSEMOVE:
+            {
+                if (_nativeMove) return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+                var p = ScreenPoint(hwnd, msg, lParam);
+                if (_press >= 0)
+                {
+                    if (ExceededDragThreshold(p)) StartNativeMove(hwnd, p);
+                    return IntPtr.Zero;
+                }
+                var hit = HitButton(p);
+                if (hit != _hover)
+                {
+                    _hover = hit;
+                    UpdateVisuals();
+                    if (hit >= 0) TrackLeave(hwnd);
+                }
+                return IntPtr.Zero;
+            }
+            case Native.WM_CAPTURECHANGED:
+            {
+                if (_press >= 0 && !_nativeMove)
+                {
+                    _press = -1;
+                    UpdateVisuals();
+                }
+                return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+            case Native.WM_MOUSELEAVE:
+            case Native.WM_NCMOUSELEAVE:
+            {
+                if (_hover >= 0 && _press < 0)
+                {
+                    _hover = -1;
+                    UpdateVisuals();
+                }
+                return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+            }
+        }
+        return Native.DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    private static Native.POINT LParamPoint(IntPtr lParam)
+    {
+        var v = lParam.ToInt64();
+        return new Native.POINT { X = (short)(v & 0xFFFF), Y = (short)((v >> 16) & 0xFFFF) };
+    }
+
+    private static Native.POINT ScreenPoint(IntPtr hwnd, uint msg, IntPtr lParam)
+    {
+        var p = LParamPoint(lParam);
+        if (msg == Native.WM_NCLBUTTONUP || msg == Native.WM_NCMOUSEMOVE) return p;
+        Native.ClientToScreen(hwnd, ref p);
+        return p;
+    }
+
+    private int HitButton(Native.POINT screen)
+    {
+        var p = screen;
+        if (!Native.ScreenToClient(_hwnd, ref p)) return -1;
+        for (var i = 0; i < _buttonRects.Length; i++)
+        {
+            var r = _buttonRects[i];
+            if (p.X >= r.X && p.X < r.X + r.Width && p.Y >= r.Y && p.Y < r.Y + r.Height) return i;
         }
         return -1;
     }
 
-    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    private bool ExceededDragThreshold(Native.POINT p)
     {
-        var pt = e.GetCurrentPoint(Root);
-        _press = HitIndex(pt.Position);
-        _tracking = true;
-        _dragging = false;
-        _pressPoint = pt.Position;
-        _lastPoint = pt.Position;
-        _dragScale = Root.XamlRoot?.RasterizationScale ?? _scale;
-        Native.GetWindowRect(_hwnd, out var rc);
-        _dragLeft = rc.Left;
-        _dragTop = rc.Top;
-        Root.CapturePointer(e.Pointer);
-        UpdateVisuals();
+        var dx = Math.Abs(p.X - _pressScreen.X);
+        var dy = Math.Abs(p.Y - _pressScreen.Y);
+        return dx >= Math.Max(2, Native.GetSystemMetrics(Native.SM_CXDRAG) / 2)
+            || dy >= Math.Max(2, Native.GetSystemMetrics(Native.SM_CYDRAG) / 2);
     }
 
-    private void OnRootPointerMoved(object sender, PointerRoutedEventArgs e)
+    /// <summary>Hands the active press over to the system window-move loop.</summary>
+    private void StartNativeMove(IntPtr hwnd, Native.POINT screen)
     {
-        var pt = e.GetCurrentPoint(Root);
-        // Ignore hover/stale moves that arrive while the button is not actually held.
-        if (_tracking && !pt.IsInContact && !pt.Properties.IsLeftButtonPressed) return;
-        var cur = pt.Position;
-        if (_tracking && !_dragging)
-        {
-            var dx = (cur.X - _pressPoint.X) * _dragScale;
-            var dy = (cur.Y - _pressPoint.Y) * _dragScale;
-            if (Math.Abs(dx) + Math.Abs(dy) >= 6)
-            {
-                // Pressed and dragged (on a button or on the toolbar background):
-                // move the window with the pointer instead of firing the button.
-                _dragging = true;
-                _press = -1;
-                _hover = -1;
-                UpdateVisuals();
-                _paletteFlyout?.Hide();
-                _clearFlyout?.Hide();
-            }
-        }
-        if (_dragging)
-        {
-            DragByPointer(cur);
-            return;
-        }
-        if (_press < 0)
-        {
-            var hit = HitIndex(cur);
-            if (hit != _hover)
-            {
-                _hover = hit;
-                UpdateVisuals();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Moves the window by the pointer movement since the previous event.
-    /// Pointer positions come from XAML (works for touch and pen, unlike
-    /// GetCursorPos) and the move is applied synchronously with SetWindowPos:
-    /// AppWindow.Move is asynchronous, which made the drag jitter on touch.
-    /// </summary>
-    private void DragByPointer(Point cur)
-    {
-        var dx = (int)Math.Round((cur.X - _lastPoint.X) * _dragScale);
-        var dy = (int)Math.Round((cur.Y - _lastPoint.Y) * _dragScale);
-        if (dx == 0 && dy == 0) return;
-        _lastPoint = cur;
-        var monitor = MonitorHelper.Primary();
-        var w = (int)Math.Round(WindowWidthDip * _scale);
-        var h = (int)Math.Round(WindowHeightDip * _scale);
-        _dragLeft = Math.Clamp(_dragLeft + dx, monitor.Work.Left, Math.Max(monitor.Work.Left, monitor.Work.Right - w));
-        _dragTop = Math.Clamp(_dragTop + dy, monitor.Work.Top, Math.Max(monitor.Work.Top, monitor.Work.Bottom - h));
-        WindowHelper.MoveTo(_hwnd, _dragLeft, _dragTop);
-    }
-
-    private void OnRootPointerReleased(object sender, PointerRoutedEventArgs e)
-    {
-        var pressed = _press;
-        var wasDragging = _dragging;
         _press = -1;
-        _tracking = false;
-        _dragging = false;
-        Root.ReleasePointerCapture(e.Pointer);
-        var pt = e.GetCurrentPoint(Root).Position;
-        if (wasDragging) DragByPointer(pt);
+        _hover = -1;
         UpdateVisuals();
-        if (pressed >= 0 && !wasDragging && HitIndex(pt) == pressed) Execute(pressed);
+        _paletteFlyout?.Hide();
+        _clearFlyout?.Hide();
+        Native.ReleaseCapture();
+        _nativeMove = true;
+        var lParam = new IntPtr((screen.Y << 16) | (screen.X & 0xFFFF));
+        Native.SendMessage(hwnd, Native.WM_NCLBUTTONDOWN, new IntPtr(Native.HTCAPTION), lParam);
+        _nativeMove = false;
+        Native.ReleaseCapture();
+    }
+
+    private static void TrackLeave(IntPtr hwnd)
+    {
+        var tme = new Native.TRACKMOUSEEVENT
+        {
+            cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<Native.TRACKMOUSEEVENT>(),
+            dwFlags = Native.TME_LEAVE | Native.TME_NONCLIENT,
+            hwndTrack = hwnd,
+        };
+        Native.TrackMouseEvent(ref tme);
     }
 
     private void Execute(int index)
@@ -589,38 +616,37 @@ public sealed partial class AnnotateToolbarWindow : Window
     }
 
     /// <summary>
-    /// Marks the toolbar surface as a native window caption so the system drags
-    /// the window (smooth with touch/pen too), while the five button tiles are
-    /// "passthrough" regions so they still receive XAML clicks. Dragging from a
-    /// button itself keeps using the pointer-based drag in this window.
+    /// Marks the whole toolbar surface as a native window caption so the system
+    /// drags the window from anywhere (including from a button). Buttons are no
+    /// longer XAML hit-test targets; their rectangles are used by the window
+    /// subclass to tell clicks from drags.
     /// </summary>
     private void EnableNativeDragRegions(int w, int h)
     {
+        var total = Items.Length * ButtonDip + (Items.Length - 1) * ButtonGapDip;
+        var left0 = (WindowWidthDip - total) / 2.0;
+        var top = (WindowHeightDip - ButtonDip) / 2.0;
+        var rects = new RectInt32[Items.Length];
+        for (var i = 0; i < Items.Length; i++)
+        {
+            var x = left0 + i * (ButtonDip + ButtonGapDip);
+            rects[i] = new RectInt32(
+                (int)Math.Round(x * _scale),
+                (int)Math.Round(top * _scale),
+                (int)Math.Round(ButtonDip * _scale),
+                (int)Math.Round(ButtonDip * _scale));
+        }
+        _buttonRects = rects;
         try
         {
             var source = Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(_appWindow.Id);
             source.SetRegionRects(
                 Microsoft.UI.Input.NonClientRegionKind.Caption,
                 [new RectInt32(0, 0, w, h)]);
-
-            var total = Items.Length * ButtonDip + (Items.Length - 1) * ButtonGapDip;
-            var left0 = (WindowWidthDip - total) / 2.0;
-            var top = (WindowHeightDip - ButtonDip) / 2.0;
-            var rects = new RectInt32[Items.Length];
-            for (var i = 0; i < Items.Length; i++)
-            {
-                var x = left0 + i * (ButtonDip + ButtonGapDip);
-                rects[i] = new RectInt32(
-                    (int)Math.Round(x * _scale),
-                    (int)Math.Round(top * _scale),
-                    (int)Math.Round(ButtonDip * _scale),
-                    (int)Math.Round(ButtonDip * _scale));
-            }
-            source.SetRegionRects(Microsoft.UI.Input.NonClientRegionKind.Passthrough, rects);
         }
         catch
         {
-            // Older systems: the XAML pointer drag below handles the whole window.
+            // Without the caption region nothing drags the window; the toolbar stays usable via XAML.
         }
     }
 
