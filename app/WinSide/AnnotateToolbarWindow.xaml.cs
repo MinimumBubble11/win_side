@@ -18,13 +18,13 @@ namespace WinSide;
 /// </summary>
 public sealed partial class AnnotateToolbarWindow : Window
 {
-    // 0.85 (first pass) * 0.7 (another 30% smaller) of the 60 dp button /
-    // 420x76 dp toolbar design units.
-    private const double ButtonDip = 36;
-    private const double ButtonGapDip = 5; // must match ButtonStack Spacing in XAML
-    private const double CornerDip = 8;
-    private const double WindowWidthDip = 209;
-    private const double WindowHeightDip = 47;
+    // Square button cells laid edge to edge with a thin divider between them;
+    // the active/hovered/pressed cell is filled with a rounded square.
+    private const double CellDip = 44;
+    private const double DividerDip = 1;
+    private const double FillInsetDip = 3;
+    private const double CornerDip = 9;
+    private const double WindowHeightDip = CellDip;
     private const double IconDip = 13;
     private const double LabelDip = 6.5;
 
@@ -39,6 +39,8 @@ public sealed partial class AnnotateToolbarWindow : Window
         new(5, "\uE711", "退出"),
     ];
 
+    private static readonly double WindowWidthDip = Items.Length * CellDip + (Items.Length - 1) * DividerDip;
+
     private static readonly Windows.UI.Color[] Swatches =
     [
         Windows.UI.Color.FromArgb(255, 239, 68, 68),
@@ -51,6 +53,7 @@ public sealed partial class AnnotateToolbarWindow : Window
     private static readonly double[] WidthDots = [3, 5, 8];
 
     private readonly IntPtr _hwnd;
+    private readonly WindowFade _fade;
     private readonly AppWindow _appWindow;
     private readonly Border[] _cards = new Border[Items.Length];
     private readonly FontIcon[] _icons = new FontIcon[Items.Length];
@@ -83,6 +86,7 @@ public sealed partial class AnnotateToolbarWindow : Window
         BuildButtons();
 
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        _fade = new WindowFade(_hwnd);
         var id = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(_hwnd);
         _appWindow = AppWindow.GetFromWindowId(id);
         if (_appWindow.Presenter is OverlappedPresenter presenter)
@@ -119,6 +123,8 @@ public sealed partial class AnnotateToolbarWindow : Window
         };
     }
 
+    private static double CellLeftDip(int index) => index * (CellDip + DividerDip);
+
     private void BuildButtons()
     {
         for (var i = 0; i < Items.Length; i++)
@@ -146,18 +152,32 @@ public sealed partial class AnnotateToolbarWindow : Window
             stack.Children.Add(icon);
             stack.Children.Add(label);
 
-            var card = new Border
+            var fill = new Border
             {
-                Width = ButtonDip,
-                Height = ButtonDip,
                 CornerRadius = new CornerRadius(CornerDip),
-                BorderThickness = new Thickness(1),
+                Margin = new Thickness(FillInsetDip),
                 Child = stack,
             };
-            _cards[i] = card;
+            _cards[i] = fill;
             _icons[i] = icon;
             _labels[i] = label;
-            ButtonStack.Children.Add(card);
+
+            ButtonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CellDip) });
+            Grid.SetColumn(fill, ButtonGrid.ColumnDefinitions.Count - 1);
+            ButtonGrid.Children.Add(fill);
+
+            if (i < Items.Length - 1)
+            {
+                ButtonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DividerDip) });
+                var divider = new Border
+                {
+                    Background = Theme.Brush(Theme.Border),
+                    Opacity = 0.7,
+                    Margin = new Thickness(0, 10, 0, 10),
+                };
+                Grid.SetColumn(divider, ButtonGrid.ColumnDefinitions.Count - 1);
+                ButtonGrid.Children.Add(divider);
+            }
         }
     }
 
@@ -169,39 +189,34 @@ public sealed partial class AnnotateToolbarWindow : Window
             var active = code is 0 or 1 or 2 && code == _tool;
             var hot = i == _hover;
             var pressed = i == _press;
-            Windows.UI.Color bg, border, fg;
+            Windows.UI.Color? bg;
+            Windows.UI.Color fg;
             if (code == 5 && hot)
             {
                 bg = Theme.CardActive;
-                border = Theme.Danger;
                 fg = Theme.Danger;
             }
             else if (pressed)
             {
                 bg = Theme.CardActive;
-                border = Theme.Accent;
                 fg = Theme.Text;
             }
             else if (active)
             {
                 bg = Theme.AccentSoft;
-                border = Theme.Accent;
                 fg = Theme.Accent;
             }
             else if (hot)
             {
                 bg = Theme.CardHover;
-                border = Theme.Border;
                 fg = Theme.Text;
             }
             else
             {
-                bg = Theme.Card;
-                border = Theme.Border;
+                bg = null;
                 fg = Theme.Muted;
             }
-            _cards[i].Background = Theme.Brush(bg);
-            _cards[i].BorderBrush = Theme.Brush(border);
+            _cards[i].Background = bg is { } color ? Theme.Brush(color) : null;
             _icons[i].Foreground = Theme.Brush(fg);
             _labels[i].Foreground = Theme.Brush(fg);
         }
@@ -623,18 +638,14 @@ public sealed partial class AnnotateToolbarWindow : Window
     /// </summary>
     private void EnableNativeDragRegions(int w, int h)
     {
-        var total = Items.Length * ButtonDip + (Items.Length - 1) * ButtonGapDip;
-        var left0 = (WindowWidthDip - total) / 2.0;
-        var top = (WindowHeightDip - ButtonDip) / 2.0;
         var rects = new RectInt32[Items.Length];
         for (var i = 0; i < Items.Length; i++)
         {
-            var x = left0 + i * (ButtonDip + ButtonGapDip);
             rects[i] = new RectInt32(
-                (int)Math.Round(x * _scale),
-                (int)Math.Round(top * _scale),
-                (int)Math.Round(ButtonDip * _scale),
-                (int)Math.Round(ButtonDip * _scale));
+                (int)Math.Round(CellLeftDip(i) * _scale),
+                0,
+                (int)Math.Round(CellDip * _scale),
+                h);
         }
         _buttonRects = rects;
         try
@@ -650,8 +661,8 @@ public sealed partial class AnnotateToolbarWindow : Window
         }
     }
 
-    /// <summary>Shows the toolbar with the system window animation (fade in).</summary>
-    public void ShowWithAnimation() => WindowHelper.ShowWithFade(_hwnd, true);
+    /// <summary>Shows the toolbar with a fade-in animation.</summary>
+    public void ShowWithAnimation() => _fade.Show();
 
     public void Shutdown()
     {
@@ -659,7 +670,11 @@ public sealed partial class AnnotateToolbarWindow : Window
         _closing = true;
         _paletteFlyout?.Hide();
         _clearFlyout?.Hide();
-        WindowHelper.ShowWithFade(_hwnd, false);
+        _fade.Hide(CloseAfterFade);
+    }
+
+    private void CloseAfterFade()
+    {
         try
         {
             Close();

@@ -29,6 +29,7 @@ public sealed partial class TimerWindow : Window
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _alarmTimer = new() { Interval = TimeSpan.FromSeconds(AlarmTimeoutSeconds) };
     private IntPtr _hwnd;
+    private readonly WindowFade _fade;
     private AppWindow? _appWindow;
     private TimerPhase _phase = TimerPhase.Picker;
     private bool _countdown;
@@ -55,6 +56,7 @@ public sealed partial class TimerWindow : Window
         _alarmTimer.Tick += (_, _) => StopAlarm();
         Closed += (_, _) => StopAlarm();
         ConfigureWindow();
+        _fade = new WindowFade(_hwnd);
         UpdateUi();
     }
 
@@ -143,7 +145,7 @@ public sealed partial class TimerWindow : Window
 
     public void Toggle()
     {
-        if (Native.IsWindowVisible(_hwnd)) Hide();
+        if (_fade.IsVisible) Hide();
         else Show();
     }
 
@@ -159,7 +161,7 @@ public sealed partial class TimerWindow : Window
             var y = monitor.Work.Top + (monitor.Work.Height - h) / 2 - monitor.Work.Height / 12;
             Native.SetWindowPos(_hwnd, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
         }
-        WindowHelper.ShowWithFade(_hwnd, true);
+        _fade.Show();
         if (!_tick.IsEnabled) _tick.Start();
     }
 
@@ -167,7 +169,7 @@ public sealed partial class TimerWindow : Window
     {
         _tick.Stop();
         StopAlarm();
-        WindowHelper.ShowWithFade(_hwnd, false);
+        _fade.Hide();
     }
 
     private TimeSpan Elapsed => _accumulated + (_startedAt is { } s ? DateTime.UtcNow - s : TimeSpan.Zero);

@@ -50,8 +50,6 @@ public static class Native
     public const int SM_CXDRAG = 68;
     public const int SM_CYDRAG = 69;
 
-    public const uint AW_HIDE = 0x00010000;
-    public const uint AW_BLEND = 0x00080000;
     public const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
 
     public const int CS_HREDRAW = 0x0002;
@@ -294,8 +292,8 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int index);
 
-    [DllImport("user32.dll")]
-    public static extern bool AnimateWindow(IntPtr hWnd, uint time, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint colorKey, byte alpha, uint flags);
 
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW", SetLastError = true)]
     public static extern bool SystemParametersInfo(uint action, uint param, out int value, uint winIni);
